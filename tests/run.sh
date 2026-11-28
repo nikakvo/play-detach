@@ -1032,8 +1032,15 @@ while [ $i -lt 20 ] && ! grep -qx scan "$C/cli.log" 2>/dev/null; do
     sleep 1
     i=$((i + 1))
 done
-check "service: event starts a scan" grep -qx scan "$C/cli.log"
-check "service: event pipe made" [ -p "$PD_DATA_DIR/events.fifo" ]
+# service.sh needs read -t (busybox ash and mksh run it on the phone; dash
+# has no read -t, so the watcher cannot work there)
+"$SH" -c 'read -t 1 x </dev/null' 2>/dev/null
+if [ $? -le 1 ]; then
+    check "service: event starts a scan" grep -qx scan "$C/cli.log"
+    check "service: event pipe made" [ -p "$PD_DATA_DIR/events.fifo" ]
+else
+    skipped "service: event starts a scan ($SH has no read -t)"
+fi
 rm -rf "$MOD"
 if have pgrep; then
     i=0
@@ -1278,6 +1285,48 @@ ln -s "$C/victimdir" "$PD_STORAGE/.play-detach-folder.$$"
 install_module
 check "install: link at the staging folder name: nothing made behind it" [ -z "$(ls -A "$C/victimdir")" ]
 check "install: link at the staging folder name: link left alone" [ -L "$PD_STORAGE/.play-detach-folder.$$" ]
+# SELinux labels: the root manager's busybox stat prints a plain "C" for
+# %C, which must never reach chcon; a real label is copied with chcon -h
+# (Play-Detach and its backups from Download, the Termux command from the
+# Termux folder). Stubs: stat answers %C with $PD_TEST_CTX, chcon logs.
+SEL=$WORK/selstub
+mkdir -p "$SEL"
+printf '#!/bin/sh\ncase " $* " in *%%C*) echo "$PD_TEST_CTX"; exit 0 ;; esac\nexec %s "$@"\n' "$(command -v stat)" >"$SEL/stat"
+printf '#!/bin/sh\necho "$*" >>"$PD_TEST_CHCON_LOG"\n' >"$SEL/chcon"
+chmod 755 "$SEL/stat" "$SEL/chcon"
+for ctx in C u:object_r:media_rw_data_file:s0:c1,c2; do
+    fresh
+    "$REAL_RM" -rf "$PD_STORAGE/Play-Detach"
+    mkdir -p "$C/termux/bin"
+    : >"$C/chcon.log"
+    (
+        PATH="$SEL:$PATH" PD_TEST_CTX=$ctx PD_TEST_CHCON_LOG=$C/chcon.log
+        export PATH PD_TEST_CTX PD_TEST_CHCON_LOG
+        install_module
+        pd add com.example.sel
+        pd backup "$PD_STORAGE/Download/sel.txt"
+    )
+    if [ "$ctx" = C ]; then
+        check "label: busybox stat answer 'C' never reaches chcon" [ ! -s "$C/chcon.log" ]
+    else
+        check "label: new Play-Detach gets the label of Download" grep -q "^-h $ctx .*Play-Detach\$" "$C/chcon.log"
+        check "label: Termux command gets the label of its folder" grep -q "^-h $ctx play-detach\$" "$C/chcon.log"
+        check "label: backup file gets the label of its folder" grep -q "^-h $ctx backup\$" "$C/chcon.log"
+        check "label: backup written" grep -qx com.example.sel "$PD_STORAGE/Download/sel.txt"
+    fi
+done
+# A Play-Detach made by an older version (wrong label) is relabelled, with
+# its own backup files, by the next install
+fresh
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-auto.txt"
+: >"$C/chcon.log"
+(
+    PATH="$SEL:$PATH" PD_TEST_CTX=u:object_r:media_rw_data_file:s0:c1,c2 PD_TEST_CHCON_LOG=$C/chcon.log
+    export PATH PD_TEST_CTX PD_TEST_CHCON_LOG
+    install_module
+)
+check "label: existing Play-Detach relabelled" grep -q "^-h u:object_r:media_rw_data_file:s0:c1,c2 $PD_STORAGE/Play-Detach\$" "$C/chcon.log"
+check "label: its backup files relabelled" grep -q "Play-Detach/play-detach-auto.txt\$" "$C/chcon.log"
 fresh
 install_module x86_64
 check "install: abort on non-arm64" grep -q '^ABORT: ! Only arm64' "$C/install.log"

@@ -133,6 +133,25 @@ if [ -f "$MODPATH/detach.txt" ]; then
     rm -f "$MODPATH/detach.txt"
 fi
 
+# SELinux label of a path, or nothing. The root manager's busybox stat has
+# no %C (it prints a plain "C"), so Android's own stat (toybox) comes first
+# and only a real label ("u:...") is used.
+sel_ctx() {
+    for pd_s in /system/bin/stat stat; do
+        pd_c=$("$pd_s" -c %C "$1" 2>/dev/null) || continue
+        case "$pd_c" in u:*) echo "$pd_c"; return 0 ;; esac
+    done
+    return 1
+}
+# set_ctx <path to copy the label from> <path>: never follows a link
+set_ctx() {
+    pd_c=$(sel_ctx "$1") || return 1
+    for pd_s in /system/bin/chcon chcon; do
+        "$pd_s" -h "$pd_c" "$2" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 # Own folder for backups in internal storage (/sdcard/Play-Detach), with the
 # same owner, mode and SELinux label as Download so file managers can open it.
 # If the user deletes it later, backups go to Download instead.
@@ -149,11 +168,18 @@ if [ -d "$STORAGE/Download" ]; then
                 [ -O . ] && [ "$(stat -c %a .)" = 700 ] && mkdir Play-Detach 2>/dev/null || exit 1
             chown "$(stat -c %u:%g "$STORAGE/Download")" Play-Detach 2>/dev/null
             chmod "$(stat -c %a "$STORAGE/Download")" Play-Detach 2>/dev/null
-            ctx=$(stat -c %C "$STORAGE/Download" 2>/dev/null) && [ -n "$ctx" ] && chcon "$ctx" Play-Detach 2>/dev/null
+            set_ctx "$STORAGE/Download" Play-Detach
             mv -T Play-Detach "$BDIR" 2>/dev/null
         ) &&
             ui_print "$(m "- Backup folder created: Play-Detach" "- Создана папка для бэкапов: Play-Detach" "- 已创建备份文件夹：Play-Detach")"
         rm -rf "$stage"
+    elif [ -d "$BDIR" ] && [ ! -L "$BDIR" ]; then
+        # Made by v1.1.0 - v1.5.0, whose label lost the Download categories
+        # (busybox stat): give it and its own backup files the right one
+        set_ctx "$STORAGE/Download" "$BDIR"
+        for pd_f in "$BDIR"/play-detach*.txt; do
+            [ -f "$pd_f" ] && [ ! -L "$pd_f" ] && set_ctx "$BDIR" "$pd_f"
+        done
     fi
     # First automatic backup of an existing list
     if [ -d "$BDIR" ] && [ ! -L "$BDIR" ] && [ -s "$DATA_DIR/detach.list" ] && [ ! -f "$DATA_DIR/no-auto-backup" ]; then
@@ -172,8 +198,9 @@ if [ -d "$TERMUX_BIN" ]; then
     owner=$(stat -c %u:%g "$TERMUX_BIN")
     # Termux owns this folder: root follows no link there and touches only
     # names in a folder of its own. The command is made in a root-only
-    # staging folder inside it (so it gets the folder's SELinux label and
-    # encryption policy), then renamed in (mv -T replaces a link and never
+    # staging folder inside it (so it gets the folder's encryption policy),
+    # given the folder's SELinux label (with the Termux categories, which a
+    # file made by root does not get), then renamed in (mv -T replaces a link and never
     # follows it). A link among the last three folders (files/usr/bin)
     # would put it elsewhere: then it is not installed.
     top=${TERMUX_BIN%/*/*/*}
@@ -190,6 +217,7 @@ if [ -d "$TERMUX_BIN" ]; then
 exec su -c /data/adb/modules/play-detach/play-detach "$@"
 EOF
                 chown "$owner" play-detach && chmod 755 play-detach &&
+                { set_ctx "$bin" play-detach || :; } &&
                 rm -f ../play-detach && mv -T -f play-detach ../play-detach
             rc=$?
             rm -f play-detach

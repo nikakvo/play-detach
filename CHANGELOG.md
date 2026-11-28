@@ -1,16 +1,18 @@
 # Changelog
 
-## Unreleased
+## v1.5.1
 
-- The list of detached apps, the auto-skip list and the list of apps the scan remembers are kept when a step of a change fails (for example a full storage), and the command reports the error instead of success
-- Backups in internal storage follow no link: they are written in a private folder first and then moved in place. A Play-Detach folder that is a link is not used; backups go to Download instead
-- A backup path given as /sdcard/... (also a relative path, or Termux's ~/storage/shared) is written in the real internal storage folder, so it is not refused
-- The scan does nothing when the package manager fails, so apps it did not list are not taken for new ones
-- A command ended early (Ctrl-C, a signal) removes its temporary files and locks and reports a failure
+- Safer list changes: when a step fails (for example a full storage), the list of detached apps, the auto-skip list and the remembered app list are kept and the command reports the error instead of success
+- The background scan does nothing when the package manager fails, so apps it could not list are never taken for new ones
+- Backups never follow a link in internal storage: they are written in a private folder first and then moved in place, and a Play-Detach folder that is a link is not used (backups go to Download instead)
+- A backup path given as /sdcard/..., a relative path or Termux's ~/storage/shared now works and is written in the real internal storage folder
+- Restore now names the file it restored from (it named the automatic backup before), and a folder given as the backup file is refused
+- A command stopped early (Ctrl-C or a signal) removes its temporary files and locks and reports a failure; "history" no longer fails when nothing was changed yet
 - The installer never follows a link when it installs the Termux command or makes the backup folder
 - The background check falls back to the 3 s check when inotifyd keeps ending at once
 - The Zygisk status temporary file is removed when its rename fails
-- New dependency-free test suite: sh tests/run.sh
+- The backup folder, the backup files and the Termux command get the right SELinux label again (they lost the categories of their folder because the root manager's busybox cannot read labels); an existing Play-Detach folder is fixed on install
+- Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
 ## v1.5.0
 

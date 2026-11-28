@@ -59,7 +59,7 @@ su -c '/data/adb/modules/play-detach/play-detach help'
 
 The list is stored in `/data/adb/play-detach/detach.list`, one package per line. Each time the Play Store starts, the module overwrites a one-line `status` file in the same folder with the time (the self-check result is saved next to it in `hook`), which `play-detach status` and the WebUI use to show whether the current list is active.
 
-A small background script (`service.sh`) sleeps on Linux inotify events (busybox or toybox `inotifyd`, with a 3 second check as a fallback) and notices new apps and Play Store updates, so it does no work while nothing changes. With `autodetach on`, new apps installed from outside the Play Store are detached right away; apps restored by a backup app are left alone.
+A small background script (`service.sh`) sleeps on Linux inotify events (busybox or toybox `inotifyd`, or a check every 3 seconds without it or when it keeps ending at once) and notices new apps and Play Store updates, so it does no work while nothing changes. With `autodetach on`, new apps installed from outside the Play Store are detached right away; apps restored by a backup app are left alone.
 
 Backups go to `/sdcard/Play-Detach`, which the installer creates (or to `Download` if that folder was deleted). After every change the list is also saved there as `play-detach-auto.txt`.
 
@@ -89,6 +89,8 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
 
 The module zip is written to `out/`. Without `ANDROID_NDK_HOME`, `build.sh` looks for the NDK in `~/android-ndk-r29`.
 
+Tests: `sh tests/run.sh` runs the real scripts with stub Android commands and a fake data folder (no phone and no root needed). Set `SH` to another shell (for example `SH=mksh`) to test with the shell the phone uses. The tests are not part of the module zip.
+
 | Part | Source | Built with |
 |---|---|---|
 | Zygisk library | `src/zygisk/` | C++20, NDK r29, arm64-v8a, Zygisk API v4, no third-party libraries |
@@ -105,7 +107,7 @@ The module zip is written to `out/`. Without `ANDROID_NDK_HOME`, `build.sh` look
 
 Play Detach is made by [Tears Burn](https://github.com/nikakvo). It is a rewrite of [zygisk-detach](https://github.com/j-hc/zygisk-detach) by [j-hc](https://github.com/j-hc). The detach technique comes from that project. See `NOTICE` and `THIRD_PARTY_NOTICES.md`.
 
-Russian translation based on the work of [LegacyFreeman](https://github.com/LegacyFreeman). Simplified Chinese translation by [gander2388](https://github.com/gander2388).
+Russian translation based on the work of [LegacyFreeman](https://github.com/LegacyFreeman). Simplified Chinese translation by [gander2388](https://github.com/gander2388). Hardening fixes and the test suite by [Ivan Angelov](https://github.com/ivangotoy).
 
 ## License
 

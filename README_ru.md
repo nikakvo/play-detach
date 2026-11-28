@@ -89,6 +89,8 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
 
 Zip-архив модуля записывается в папку `out/`. Если переменная `ANDROID_NDK_HOME` не задана, `build.sh` ищет NDK в `~/android-ndk-r29`.
 
+Тесты: `sh tests/run.sh` запускает настоящие скрипты с заглушками команд Android и тестовой папкой данных (телефон и root не нужны). Задайте `SH` другой оболочкой (например `SH=mksh`), чтобы проверить с оболочкой, которую использует телефон. Тесты не входят в zip модуля.
+
 | Часть | Исходный код | Собрано с помощью |
 |---|---|---|
 | Библиотека Zygisk | `src/zygisk/` | C++20, NDK r29, arm64-v8a, Zygisk API v4, без сторонних библиотек |
@@ -105,7 +107,7 @@ Zip-архив модуля записывается в папку `out/`. Ес�
 
 Play Detach создан [Tears Burn](https://github.com/nikakvo). Это переписанная версия проекта [zygisk-detach](https://github.com/j-hc/zygisk-detach) от [j-hc](https://github.com/j-hc). Техника открепления взята из этого проекта. См. файлы `NOTICE` и `THIRD_PARTY_NOTICES.md`.
 
-Перевод на русский язык выполнен [LegacyFreeman](https://github.com/LegacyFreeman). Перевод на упрощённый китайский выполнен [gander2388](https://github.com/gander2388).
+Перевод на русский язык выполнен [LegacyFreeman](https://github.com/LegacyFreeman). Перевод на упрощённый китайский выполнен [gander2388](https://github.com/gander2388). Исправления надёжности и набор тестов - [Ivan Angelov](https://github.com/ivangotoy).
 
 ## Лицензия
 

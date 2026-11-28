@@ -89,6 +89,8 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
 
 模块 zip 会输出到 `out/` 目录。如果没有设置 `ANDROID_NDK_HOME`，`build.sh` 会在 `~/android-ndk-r29` 中查找 NDK。
 
+测试：`sh tests/run.sh` 会用模拟的 Android 命令和一个测试数据文件夹运行真实的脚本（不需要手机，也不需要 root）。把 `SH` 设为其他 shell（例如 `SH=mksh`），即可用手机使用的 shell 进行测试。测试不包含在模块 zip 中。
+
 | 部分 | 源码 | 构建方式 |
 |---|---|---|
 | Zygisk 库 | `src/zygisk/` | C++20，NDK r29，arm64-v8a，Zygisk API v4，无第三方库 |
@@ -105,7 +107,7 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
 
 Play Detach 由 [Tears Burn](https://github.com/nikakvo) 开发。它是 [j-hc](https://github.com/j-hc) 的 [zygisk-detach](https://github.com/j-hc/zygisk-detach) 的重写版本，分离技术来自该项目。详见 `NOTICE` 和 `THIRD_PARTY_NOTICES.md`。
 
-俄语翻译基于 [LegacyFreeman](https://github.com/LegacyFreeman) 的工作。简体中文翻译由 [gander2388](https://github.com/gander2388) 完成。
+俄语翻译基于 [LegacyFreeman](https://github.com/LegacyFreeman) 的工作。简体中文翻译由 [gander2388](https://github.com/gander2388) 完成。可靠性修复和测试套件由 [Ivan Angelov](https://github.com/ivangotoy) 完成。
 
 ## 许可证
 

@@ -311,6 +311,25 @@ backup_dir() {
     if [ -d "$BACKUP_DIR" ] && [ ! -L "$BACKUP_DIR" ]; then echo "$BACKUP_DIR"; else echo "$STORAGE/Download"; fi
 }
 
+# SELinux label of a path, or nothing. The root manager's busybox stat has
+# no %C (it prints a plain "C"), so Android's own stat (toybox) comes first
+# and only a real label ("u:...") is used.
+sel_ctx() {
+    for sc_s in /system/bin/stat stat; do
+        sc_c=$("$sc_s" -c %C "$1" 2>/dev/null) || continue
+        case "$sc_c" in u:*) echo "$sc_c"; return 0 ;; esac
+    done
+    return 1
+}
+# set_ctx <path to copy the label from> <path>: never follows a link
+set_ctx() {
+    sc_c=$(sel_ctx "$1") || return 1
+    for sc_s in /system/bin/chcon chcon; do
+        "$sc_s" -h "$sc_c" "$2" 2>/dev/null && return 0
+    done
+    return 1
+}
+
 # Saves the current list to a file. Prints an error and returns 1 on failure.
 # Uses its own name for the file ($bfile): callers keep their $file.
 save_backup() {
@@ -379,9 +398,11 @@ save_backup() {
             echo "# Play Detach backup, $(date '+%Y-%m-%d %H:%M'), $count package(s)"
             read_list
         } >backup 2>/dev/null && {
-            # Same owner as the folder, so file managers and apps can read it
+            # Same owner and SELinux label as the folder, so file managers
+            # and apps can read it (a file made by root lacks the
+            # categories of shared storage)
             chown "$(stat -c %u:%g "$adir")" backup 2>/dev/null
-            chmod 664 backup
+            chmod 664 backup && { set_ctx "$adir" backup || :; }
         } && mv -T -f backup "$adir/${bfile##*/}"
     ) || {
         rm -rf "$STAGE"
