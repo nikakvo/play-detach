@@ -911,6 +911,110 @@ check "status: fields" out_has "loaded=1700000000"
 check "status: hook" out_has "hook=ok"
 check "status: detached count" out_has "detached=1"
 
+# history clear and autolog clear
+fresh
+pd add com.example.app
+echo "1700000000 com.example.app" >"$PD_DATA_DIR/auto.log"
+pd autolog
+check "autolog: prints the log" out_has "1700000000 com.example.app"
+pd autolog clear
+check "autolog clear: exit 0" [ $? = 0 ]
+check "autolog clear: log empty" [ ! -s "$PD_DATA_DIR/auto.log" ]
+check "autolog clear: list kept" list_is "com.example.app"
+pd autolog frob
+check "autolog: bad argument exit 1" [ $? = 1 ]
+mkdir "$PD_DATA_DIR/scan.lock"
+pd autolog clear
+check "autolog clear: busy while a scan runs" [ $? = 1 ]
+rmdir "$PD_DATA_DIR/scan.lock"
+pd history clear
+check "history clear: exit 0" [ $? = 0 ]
+check "history clear: history empty" [ ! -s "$PD_DATA_DIR/history.log" ]
+check "history clear: list kept" list_is "com.example.app"
+pd remove com.example.app
+check "history clear: new changes logged again" grep -q ' reattach user com.example.app$' "$PD_DATA_DIR/history.log"
+
+# Hook undone by Zygisk after the start: a fake /proc with a Play Store
+# process whose libbinder data page holds (or not) a pointer into the module
+fake_proc() { # fake_proc <dir> <hooked|reverted> [<base address, hex>]
+    P=$1/1234
+    B=$((0x${3:-0}))
+    mkdir -p "$P"
+    printf 'com.android.vending\0' >"$P/cmdline"
+    # the addresses as the kernel prints them: at least 8 hex digits
+    cat >"$P/maps" <<EOF
+$(fp_addr 0x10000)-$(fp_addr 0x12000) r--p 00000000 fd:02 11 /system/lib64/libbinder.so
+$(fp_addr 0x12000)-$(fp_addr 0x13000) r-xp 00002000 fd:02 11 /system/lib64/libbinder.so
+$(fp_addr 0x13000)-$(fp_addr 0x14000) r--p 00000000 00:00 0
+$(fp_addr 0x14000)-$(fp_addr 0x15000) rw-p 00004000 fd:02 11 /system/lib64/libbinder.so
+$(fp_addr 0x20000)-$(fp_addr 0x22000) r-xp 00000000 fd:30 22 /data/adb/modules/play-detach/zygisk/arm64-v8a.so
+$(fp_addr 0x22000)-$(fp_addr 0x23000) rw-p 00002000 fd:30 22 /data/adb/modules/play-detach/zygisk/arm64-v8a.so
+EOF
+    # mem is a sparse file: the offset is the address
+    : >"$P/mem"
+    # the pointer in the anonymous RELRO page at +0x13760 (little endian):
+    # into the module when hooked, back into libbinder when undone
+    if [ "$2" = hooked ]; then ptr=$(printf '%016x' $((B + 0x20a10))); else ptr=$(printf '%016x' $((B + 0x12500))); fi
+    # bytes as octal escapes (dash printf has no \x)
+    esc=
+    i=15
+    while [ "$i" -gt 0 ]; do
+        esc="$esc\\$(printf '%03o' "0x$(echo "$ptr" | cut -c"$i"-"$((i + 1))")")"
+        i=$((i - 2))
+    done
+    printf "$esc" |
+        dd of="$P/mem" bs=1 seek=$((B + 0x13760)) conv=notrunc 2>/dev/null
+    dd if=/dev/zero of="$P/mem" bs=1 count=1 seek=$((B + 0x24fff)) conv=notrunc 2>/dev/null
+}
+fp_addr() { printf '%08x' $((B + $1)); }
+LOGSTUB=$WORK/logcat-line
+stub logcat <<EOF
+[ -f "$LOGSTUB" ] && cat "$LOGSTUB"
+EOF
+# Small addresses, and real ones as on a phone (above 2^32: the shell's
+# arithmetic is 32-bit in mksh, so addresses must not go through it)
+for base in 0 7fd0600000; do
+    for v in hooked reverted; do
+        fresh
+        pd add com.example.app
+        now=$(date +%s)
+        echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+        echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+        rm -rf "$C/proc"
+        fake_proc "$C/proc" "$v" "$base"
+        PD_PROC=$C/proc pd status
+        if [ "$v" = hooked ]; then
+            check "status: hook in place = ok (base $base)" out_has "hook=ok"
+        else
+            check "status: hook undone = reverted (base $base)" out_has "hook=reverted"
+            check "status: hook undone = problem line (base $base)" out_has "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
+            PD_PROC=$C/proc pd check
+            check "check: hook undone = Zygisk notification (base $base)" grep -q "^su 2000 -c cmd notification post.*your Zygisk undid its hook" "$WORK/calls.log"
+        fi
+    done
+done
+# no Play Store process: cannot tell, stays ok
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+mkdir -p "$C/proc/1"
+printf 'init\0' >"$C/proc/1/cmdline"
+PD_PROC=$C/proc pd status
+check "status: no Play Store process = ok" out_has "hook=ok"
+# library not visible by name (memfd Zygisk): cannot tell, stays ok
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+fake_proc "$C/proc" reverted
+sed -i 's|/data/adb/modules/play-detach/zygisk/arm64-v8a.so|/memfd:jit-cache (deleted)|' "$C/proc/1234/maps"
+PD_PROC=$C/proc pd status
+check "status: library not visible = ok" out_has "hook=ok"
+rm -f "$LOGSTUB"
+
 # scan and auto-detach
 fresh
 printf 'package:com.example.old  installer=com.android.vending\n' >"$PD_TEST_PM"

@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.5.2
+
+- The self-check now notices when your Zygisk undoes the module's hook in the Play Store a moment after it was placed (some ReZygisk builds do this). The status line turns red with "your Zygisk undid the hook" instead of showing a false "Active", and you get the usual notification
+- New Clear buttons in Status and settings for "Recent changes" and "Detached automatically"; they empty only the log, your list of detached apps stays as it is
+- New commands: "history clear" clears the history of changes, "autolog" shows the log of automatically detached apps and "autolog clear" empties it
+- The phone's back button now closes an open sheet (Status and settings, app menu, file picker, confirm) first; only the next press leaves the WebUI
+- Opening the WebUI no longer rewrites the language file and the module description each time
+- The help page and the README warn about detaching apps that check Play Integrity (banking apps, Discord)
+
 ## v1.5.1
 
 - Safer list changes: when a step fails (for example a full storage), the list of detached apps, the auto-skip list and the remembered app list are kept and the command reports the error instead of success

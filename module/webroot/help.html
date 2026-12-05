@@ -56,6 +56,7 @@
         <li>The <strong>Detached</strong> tab lists every detached app. Turn a switch off to let the Play Store see that app again.</li>
       </ol>
       <p>Apps marked <strong>Not installed</strong> are still on your list but no longer on the phone. They are shown at the top of the list and stay detached, so a patched app you reinstall is protected right away. To clear them out, tap <strong>Remove</strong> in the note at the top of the Detached tab, or turn them off one by one.</p>
+      <p><strong>Careful with apps that check Play Integrity.</strong> Banking apps and apps with strict anti-spam checks (for example Discord) ask the Play Store whether they are genuine. Detaching them can make that check fail and, in rare cases, lock your account. Detach such apps only if you really need to.</p>
     </section>
 
     <section>
@@ -110,7 +111,7 @@
         <li><strong>Not working: Zygisk did not load the module</strong> - the Play Store that runs now started after the list was saved, but the module never reported from it. Usually Zygisk is off or broken.</li>
       </ul>
       <p><strong>Orange right after a change is normal.</strong> When you turn a switch on or off, the Play Store is closed and the new list is saved. The dot stays orange until the Play Store starts again and loads the new list, then it turns green. Open the Play Store once, or just wait until it starts in the background.</p>
-      <p>Tap the status line for <strong>Status and settings</strong>: the Play Store version and when it was last updated, when the Play Store last started, the result of the self-check, which Zygisk is active, and the <strong>Recent changes</strong> of the list (what was detached or re-attached, when, and by whom).</p>
+      <p>Tap the status line for <strong>Status and settings</strong>: the Play Store version and when it was last updated, when the Play Store last started, the result of the self-check, which Zygisk is active, and the <strong>Recent changes</strong> of the list (what was detached or re-attached, when, and by whom). The <strong>Clear</strong> button next to <strong>Recent changes</strong> or <strong>Detached automatically</strong> empties that log; your list of detached apps stays as it is.</p>
     </section>
 
     <section>
@@ -141,6 +142,8 @@
         <div class="cmd"><span>Detach new sideloaded apps automatically (off again with off)</span><pre>su -c '/data/adb/modules/play-detach/play-detach autodetach on'</pre></div>
         <div class="cmd"><span>Never auto-detach apps from an installer (remove to undo)</span><pre>su -c '/data/adb/modules/play-detach/play-detach autoskip add com.aurora.store'</pre></div>
         <div class="cmd"><span>Show the last changes of the list</span><pre>su -c '/data/adb/modules/play-detach/play-detach history'</pre></div>
+        <div class="cmd"><span>Clear the history of changes</span><pre>su -c '/data/adb/modules/play-detach/play-detach history clear'</pre></div>
+        <div class="cmd"><span>Show the log of automatically detached apps (clear to empty it)</span><pre>su -c '/data/adb/modules/play-detach/play-detach autolog'</pre></div>
         <div class="cmd"><span>Look for new apps right now</span><pre>su -c '/data/adb/modules/play-detach/play-detach scan'</pre></div>
         <div class="cmd"><span>All commands</span><pre>su -c '/data/adb/modules/play-detach/play-detach help'</pre></div>
       </div>
@@ -172,6 +175,7 @@
       <pre>su -c 'logcat -d -s PlayDetach'</pre>
       <p>A line with <strong>active in Play Store</strong> means the module works. Any other message names the step that failed, for example a missing Zygisk or a change in a new Android version.</p>
       <p>The self-check in Status and settings names the same step: <strong>the call the module uses changed</strong> (the Play Store or Android changed it), <strong>libbinder.so not found</strong> or <strong>the hook could not be placed</strong> (Android changed). These need a new version of the module.</p>
+      <p>If it says <strong>your Zygisk undid the hook</strong>, the module started, but your Zygisk removed its hook from the Play Store a moment later, so detached apps can get updates again. Some ReZygisk builds do this. Update ReZygisk, or use Zygisk Next instead, then reboot.</p>
       <p>If the status says <strong>Zygisk did not load the module</strong>, check that your Zygisk (ReZygisk, Zygisk Next, NeoZygisk, the SukiSU built-in Zygisk or Zygisk in Magisk) is installed and enabled, and that Play Detach is enabled, then reboot. Status and settings shows which Zygisk was found.</p>
       <p>If you get no notifications, check in system settings that notifications of the <strong>Shell</strong> app are allowed; Play Detach sends them through it.</p>
     </section>
@@ -214,6 +218,7 @@
         <li>На вкладке <strong>Откреплённые</strong> собраны все откреплённые приложения. Выключите переключатель, чтобы Play Маркет снова видел приложение.</li>
       </ol>
       <p>Приложения с пометкой <strong>Не установлено</strong> ещё в вашем списке, но уже удалены с телефона. Они показаны в начале списка и остаются откреплёнными, поэтому пропатченное приложение, которое вы установите снова, сразу защищено. Чтобы убрать их, нажмите <strong>Убрать</strong> в заметке вверху вкладки Откреплённые или выключите их по одному.</p>
+      <p><strong>Осторожно с приложениями, которые проверяют Play Integrity.</strong> Банковские приложения и приложения со строгой защитой от спама (например, Discord) спрашивают у Play Маркета, подлинные ли они. Если их открепить, эта проверка может не пройти, а в редких случаях аккаунт может быть заблокирован. Открепляйте такие приложения, только если это действительно нужно.</p>
     </section>
 
     <section>
@@ -268,7 +273,7 @@
         <li><strong>Не работает: Zygisk не загрузил модуль</strong> - работающий сейчас Play Маркет запущен после сохранения списка, но модуль в нём не отозвался. Обычно Zygisk выключен или сломан.</li>
       </ul>
       <p><strong>Оранжевый цвет сразу после изменения - это нормально.</strong> Когда вы переключаете приложение, Play Маркет закрывается, а новый список сохраняется. Точка остаётся оранжевой, пока Play Маркет не запустится и не загрузит новый список, затем становится зелёной. Откройте Play Маркет один раз или просто подождите, пока он запустится в фоне.</p>
-      <p>Нажмите на строку статуса, чтобы открыть <strong>Статус и настройки</strong>: версия Play Маркета и когда он обновлялся, когда он последний раз запускался, результат самопроверки, какой Zygisk активен, и <strong>Последние изменения</strong> списка (что откреплено или прикреплено, когда и кем).</p>
+      <p>Нажмите на строку статуса, чтобы открыть <strong>Статус и настройки</strong>: версия Play Маркета и когда он обновлялся, когда он последний раз запускался, результат самопроверки, какой Zygisk активен, и <strong>Последние изменения</strong> списка (что откреплено или прикреплено, когда и кем). Кнопка <strong>Очистить</strong> рядом с <strong>Последними изменениями</strong> или <strong>Откреплено автоматически</strong> очищает этот журнал; ваш список откреплённых приложений не меняется.</p>
     </section>
 
     <section>
@@ -299,6 +304,8 @@
         <div class="cmd"><span>Автоматически откреплять новые приложения вне Маркета (выключить - off)</span><pre>su -c '/data/adb/modules/play-detach/play-detach autodetach on'</pre></div>
         <div class="cmd"><span>Не откреплять автоматически приложения этого установщика (remove - отменить)</span><pre>su -c '/data/adb/modules/play-detach/play-detach autoskip add com.aurora.store'</pre></div>
         <div class="cmd"><span>Показать последние изменения списка</span><pre>su -c '/data/adb/modules/play-detach/play-detach history'</pre></div>
+        <div class="cmd"><span>Очистить историю изменений</span><pre>su -c '/data/adb/modules/play-detach/play-detach history clear'</pre></div>
+        <div class="cmd"><span>Показать журнал автоматически откреплённых приложений (clear очищает его)</span><pre>su -c '/data/adb/modules/play-detach/play-detach autolog'</pre></div>
         <div class="cmd"><span>Проверить новые приложения прямо сейчас</span><pre>su -c '/data/adb/modules/play-detach/play-detach scan'</pre></div>
         <div class="cmd"><span>Все команды</span><pre>su -c '/data/adb/modules/play-detach/play-detach help'</pre></div>
       </div>
@@ -330,6 +337,7 @@
       <pre>su -c 'logcat -d -s PlayDetach'</pre>
       <p>Строка <strong>active in Play Store</strong> означает, что модуль работает. Любое другое сообщение называет шаг, на котором произошла ошибка, например отсутствие Zygisk или изменения в новой версии Android.</p>
       <p>Самопроверка в окне «Статус и настройки» называет тот же шаг: <strong>изменился вызов, который использует модуль</strong> (его изменил Play Маркет или Android), <strong>libbinder.so не найден</strong> или <strong>не удалось установить хук</strong> (изменился Android). В этих случаях нужна новая версия модуля.</p>
+      <p>Если написано <strong>ваш Zygisk отменил хук</strong>, модуль запустился, но ваш Zygisk через мгновение убрал его хук из Play Маркета, и откреплённые приложения снова могут получать обновления. Так делают некоторые сборки ReZygisk. Обновите ReZygisk или используйте вместо него Zygisk Next, затем перезагрузите телефон.</p>
       <p>Если статус пишет <strong>Zygisk не загрузил модуль</strong>, проверьте, что ваш Zygisk (ReZygisk, Zygisk Next, NeoZygisk, встроенный Zygisk SukiSU или Zygisk в Magisk) установлен и включён и что Play Detach включён, затем перезагрузите телефон. В окне «Статус и настройки» видно, какой Zygisk найден.</p>
       <p>Если уведомления не приходят, проверьте в настройках системы, что уведомления приложения <strong>Shell</strong> (Оболочка) разрешены; Play Detach отправляет их через него.</p>
     </section>
@@ -372,6 +380,7 @@
         <li><strong>已分离</strong>标签页会列出所有已分离的应用。关闭某个开关，Play 商店就会重新识别该应用。</li>
       </ol>
       <p>带有<strong>未安装</strong>标记的应用仍在你的列表中，但已经从设备上卸载。它们显示在列表顶部并保持分离状态，所以你重新安装的已打补丁的应用会立即受到保护。要清理它们，请点击“已分离”标签页顶部提示中的<strong>移除</strong>，或逐个关闭它们的开关。</p>
+      <p><strong>注意会检查 Play Integrity 的应用。</strong>银行应用以及反垃圾检查严格的应用（例如 Discord）会向 Play 商店确认自己是否为正版。分离这些应用可能导致检查失败，极少数情况下还会导致账号被锁定。除非确有需要，请不要分离这类应用。</p>
     </section>
 
     <section>
@@ -426,7 +435,7 @@
         <li><strong>未生效：Zygisk 没有在 Play 商店中加载本模块</strong> - 当前运行的 Play 商店在列表保存之后启动，但模块从未在其中上报。通常是 Zygisk 未开启或已损坏。</li>
       </ul>
       <p><strong>更改之后立刻显示橙色是正常的。</strong> 当你切换某个开关时，Play 商店会被关闭，新的列表被保存。在 Play 商店再次启动并加载新列表之前，圆点会保持橙色，随后变为绿色。打开一次 Play 商店，或者等它在后台自行启动即可。</p>
-      <p>点击状态栏可以查看<strong>状态与设置</strong>：Play 商店版本及更新时间、Play 商店上次启动的时间、自检结果、当前生效的 Zygisk，以及列表的<strong>最近更改</strong>（分离或重新关联了什么、何时、由谁操作）。</p>
+      <p>点击状态栏可以查看<strong>状态与设置</strong>：Play 商店版本及更新时间、Play 商店上次启动的时间、自检结果、当前生效的 Zygisk，以及列表的<strong>最近更改</strong>（分离或重新关联了什么、何时、由谁操作）。<strong>最近更改</strong>或<strong>自动分离</strong>旁边的<strong>清除</strong>按钮会清空对应的记录；你的已分离应用列表保持不变。</p>
     </section>
 
     <section>
@@ -457,6 +466,8 @@
         <div class="cmd"><span>自动分离新的侧载应用（用 off 关闭）</span><pre>su -c '/data/adb/modules/play-detach/play-detach autodetach on'</pre></div>
         <div class="cmd"><span>不自动分离某个安装来源的应用（用 remove 撤销）</span><pre>su -c '/data/adb/modules/play-detach/play-detach autoskip add com.aurora.store'</pre></div>
         <div class="cmd"><span>查看列表的最近更改</span><pre>su -c '/data/adb/modules/play-detach/play-detach history'</pre></div>
+        <div class="cmd"><span>清除更改历史</span><pre>su -c '/data/adb/modules/play-detach/play-detach history clear'</pre></div>
+        <div class="cmd"><span>查看自动分离的应用记录（加 clear 可清空）</span><pre>su -c '/data/adb/modules/play-detach/play-detach autolog'</pre></div>
         <div class="cmd"><span>立即检查新安装的应用</span><pre>su -c '/data/adb/modules/play-detach/play-detach scan'</pre></div>
         <div class="cmd"><span>查看全部命令</span><pre>su -c '/data/adb/modules/play-detach/play-detach help'</pre></div>
       </div>
@@ -488,6 +499,7 @@
       <pre>su -c 'logcat -d -s PlayDetach'</pre>
       <p>出现 <strong>active in Play Store</strong> 这一行，说明模块工作正常。其他任何消息都会指出失败的环节，例如缺少 Zygisk，或新版 Android 带来的变化。</p>
       <p>“状态与设置”中的自检会指出同一个环节：<strong>模块使用的调用被更改</strong>（Play 商店或 Android 改动了它）、<strong>未找到 libbinder.so</strong> 或 <strong>无法插入 Hook</strong>（Android 发生了变化）。这些情况需要更新模块版本。</p>
+      <p>如果显示<strong>你的 Zygisk 撤销了 Play 商店中的 Hook</strong>，说明模块已经启动，但你的 Zygisk 随后又从 Play 商店中移除了它的 Hook，因此已分离的应用可能再次收到更新。部分 ReZygisk 版本会这样做。请更新 ReZygisk，或改用 Zygisk Next，然后重启设备。</p>
       <p>如果状态显示 <strong>Zygisk 没有加载本模块</strong>，请确认你的 Zygisk（ReZygisk、Zygisk Next、NeoZygisk、SukiSU 内置 Zygisk 或 Magisk 中的 Zygisk）已安装并启用，且 Play Detach 已启用，然后重启设备。“状态与设置”中会显示检测到了哪个 Zygisk。</p>
       <p>如果收不到通知，请在系统设置中确认已允许 <strong>Shell</strong> 应用发送通知；Play Detach 通过它来发送通知。</p>
     </section>

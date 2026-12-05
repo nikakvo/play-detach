@@ -80,6 +80,53 @@ async function main() {
     check(`sq: ${label} passed as text`, r.status === 0 && r.stdout === text);
   }
   check("sq: nothing ran from a quoted text", !fs.existsSync(path.join(work, "pwned")));
+
+  // syncLangFromFile: the language file and the module description are
+  // written only when they differ from the language on the page
+  const lw = path.join(work, "lang");
+  fs.mkdirSync(lw);
+  const langFile = path.join(lw, "lang");
+  const prop = path.join(lw, "module.prop");
+  const sync = (saved, pageLang) => {
+    const calls = { save: [], set: [] };
+    const I18N = {
+      lang: pageLang,
+      hasSaved: () => saved,
+      isLang: (l) => ["en", "ru", "zh"].includes(l),
+      description: (l) => `Desc ${l} - text`,
+      set(l) {
+        calls.set.push(l);
+        this.lang = l;
+      },
+    };
+    const body = [fn("syncLangFromFile"), "return syncLangFromFile;"].join("\n");
+    const f = new Function("exec", "LANG_FILE", "MODDIR", "I18N", "relabel", "saveLang", body)(
+      shExec,
+      langFile,
+      lw,
+      I18N,
+      () => {},
+      (l) => calls.save.push(l)
+    );
+    return f().then(() => calls);
+  };
+  const setFiles = (lang, desc) => {
+    if (lang === null) fs.rmSync(langFile, { force: true });
+    else fs.writeFileSync(langFile, lang);
+    fs.writeFileSync(prop, `id=play-detach\ndescription=${desc}\nversion=x\n`);
+  };
+  setFiles("en\n", "Desc en - text");
+  let c = await sync(true, "en");
+  check("syncLang: file and description match, nothing written", c.save.length === 0);
+  setFiles(null, "Desc en - text");
+  c = await sync(true, "en");
+  check("syncLang: no language file, it is written", c.save.join() === "en");
+  setFiles("en\n", "Old text");
+  c = await sync(true, "en");
+  check("syncLang: other description, it is written", c.save.join() === "en");
+  setFiles("ru\n", "Desc ru - text");
+  c = await sync(false, "en");
+  check("syncLang: no saved choice, the file language is used", c.set.join() === "ru" && c.save.length === 0);
 }
 
 main().then(

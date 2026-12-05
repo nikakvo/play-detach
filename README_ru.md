@@ -40,6 +40,8 @@ Play Маркет обновляет приложения самостоятел
 2. Установите его в своём root-менеджере и перезагрузите устройство.
 3. Откройте веб-интерфейс модуля и включите переключатель рядом с приложениями, которые хотите открепить.
 
+Осторожно с приложениями, которые проверяют Play Integrity: банковские приложения и приложения со строгой защитой от спама (например, Discord) спрашивают у Play Маркета, подлинные ли они. Если их открепить, эта проверка может не пройти, а в редких случаях аккаунт может быть заблокирован. Открепляйте такие приложения, только если это действительно нужно.
+
 ## Командная строка
 
 ```
@@ -54,6 +56,8 @@ su -c '/data/adb/modules/play-detach/play-detach autobackup off'
 su -c '/data/adb/modules/play-detach/play-detach autodetach on'
 su -c '/data/adb/modules/play-detach/play-detach autoskip add com.aurora.store'
 su -c '/data/adb/modules/play-detach/play-detach history'
+su -c '/data/adb/modules/play-detach/play-detach history clear'
+su -c '/data/adb/modules/play-detach/play-detach autolog'
 su -c '/data/adb/modules/play-detach/play-detach help'
 ```
 
@@ -70,6 +74,8 @@ su -c 'logcat -d -s PlayDetach'
 ```
 
 Строка с текстом `active in Play Store` означает, что модуль работает.
+
+Если статус пишет `ваш Zygisk отменил хук`, модуль запустился, но ваш Zygisk через мгновение убрал хук (так делают некоторые сборки ReZygisk). Обновите ReZygisk или используйте Zygisk Next, затем перезагрузите телефон.
 
 ## Как это работает
 

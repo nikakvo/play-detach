@@ -40,6 +40,8 @@ The Play Store updates apps on its own, even when auto-update is turned off for 
 2. Install it in your root manager and reboot.
 3. Open the module WebUI and turn on the switch next to the apps you want to detach.
 
+Careful with apps that check Play Integrity: banking apps and apps with strict anti-spam checks (for example Discord) ask the Play Store whether they are genuine. Detaching them can make that check fail and, in rare cases, lock your account. Detach such apps only if you really need to.
+
 ## Command line
 
 ```
@@ -54,6 +56,8 @@ su -c '/data/adb/modules/play-detach/play-detach autobackup off'
 su -c '/data/adb/modules/play-detach/play-detach autodetach on'
 su -c '/data/adb/modules/play-detach/play-detach autoskip add com.aurora.store'
 su -c '/data/adb/modules/play-detach/play-detach history'
+su -c '/data/adb/modules/play-detach/play-detach history clear'
+su -c '/data/adb/modules/play-detach/play-detach autolog'
 su -c '/data/adb/modules/play-detach/play-detach help'
 ```
 
@@ -70,6 +74,8 @@ su -c 'logcat -d -s PlayDetach'
 ```
 
 A line with `active in Play Store` means it is running.
+
+If the status says `your Zygisk undid the hook`, the module started but your Zygisk removed the hook a moment later (some ReZygisk builds do this). Update ReZygisk or use Zygisk Next, then reboot.
 
 ## How it works
 

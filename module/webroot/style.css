@@ -882,6 +882,12 @@ main { padding: 4px 14px 120px; }
 .health-lines { margin: 0; padding: 0 0 0 20px; display: grid; gap: 3px; font-size: 13px; color: var(--muted); }
 .health-lines .bad { color: var(--danger); }
 .recent { display: grid; gap: 6px; }
+.recent-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.mini-btn {
+  flex: none; padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; background: transparent;
+  color: var(--muted); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer;
+}
+.mini-btn:active { background: color-mix(in srgb, var(--line) 60%, transparent); }
 .recent-h { font-size: 12px; font-weight: 800; letter-spacing: 0.04em; text-transform: uppercase; color: var(--faint); }
 .recent ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 4px; }
 .recent li { display: flex; gap: 10px; font-size: 13px; }

@@ -41,6 +41,7 @@ MAX_BYTES=65536
 # purpose, so they are never detached automatically.
 RESTORERS=" com.android.vending com.miui.backup org.swiftapps.swiftbackup com.machiav3lli.backup "
 MAX_AUTO=5 # more new apps than this in one scan = probably a restore, skip
+PROC=${PD_PROC:-/proc} # /proc, a fake one in the tests
 
 die() {
     echo "Error: $*" >&2
@@ -71,7 +72,9 @@ Commands:
   autoskip [add|remove <installer>]
                     Show or change the installers whose apps are never
                     detached automatically
-  history [n]       Show the last n changes of the list (default 20)
+  history [n|clear] Show the last n changes of the list (default 20),
+                    or clear the history
+  autolog [clear]   Show or clear the log of automatically detached apps
   scan              Look for newly installed apps now (also runs on its own)
   help              Show this help
 
@@ -470,9 +473,99 @@ hook_from_log() {
     }
 }
 
+# A Zygisk can undo a PLT hook after the app started (official ReZygisk
+# 1.0.0 restores the GOT slot about 20 ms later): the log then says
+# "active", but nothing is detached. Each Play Store process is read here:
+# the data pages of libbinder.so (they hold the GOT) must have a pointer
+# into the module's library. Prints "reverted" when a Play Store process
+# with the module mapped has no such pointer; prints nothing when it cannot
+# tell (no Play Store process, the library is not visible by name, memory
+# not readable), so a doubt never turns the status red.
+hook_reverted() {
+    seen=
+    set +f
+    pids=$(echo "$PROC"/[0-9]*)
+    set -f
+    for d in $pids; do
+        # cmdline has no newline at the end: read returns 1 but sets name
+        name=
+        read -r name 2>/dev/null <"$d/cmdline"
+        case "$name" in "$STORE" | "$STORE:"*) ;; *) continue ;; esac
+        # One awk pass over the maps: the module library range, then the
+        # readable, not executable mappings that lie inside libbinder.so
+        # (named or anonymous: the RELRO part with the GOT is often remapped).
+        # User addresses are below 2^48, so awk numbers (doubles) hold them
+        # exactly. The module range is printed back as zero-padded hex for
+        # the text compare below, and each mapping as its first page and page
+        # count for dd: the shell never does sums with addresses (its
+        # arithmetic is 32-bit in mksh, the fallback when there is no busybox).
+        plan=$(awk '
+            function h2n(h,  i, n) {
+                n = 0; h = tolower(h)
+                for (i = 1; i <= length(h); i++) n = n * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1
+                return n
+            }
+            # printf %x is 32-bit in busybox awk: hex digits by hand, 16 wide
+            function n2h(n,  h, d) {
+                h = ""
+                while (length(h) < 16) { d = n % 16; h = substr("0123456789abcdef", d + 1, 1) h; n = (n - d) / 16 }
+                return h
+            }
+            # decimal by hand too: some awks print big whole numbers as 1.3e+08
+            function n2d(n,  t, d) {
+                t = ""
+                do { d = n % 10; t = substr("0123456789", d + 1, 1) t; n = (n - d) / 10 } while (n > 0)
+                return t
+            }
+            {
+                split($1, r, "-"); s = h2n(r[1]); e = h2n(r[2])
+                S[NR] = s; E[NR] = e; P[NR] = $2
+                if ($6 ~ /\/play-detach\/zygisk\/[^\/]*\.so$/) {
+                    if (lo == "" || s < lo) lo = s
+                    if (hi == "" || e > hi) hi = e
+                }
+                if ($6 ~ /\/libbinder\.so$/ && $3 == "00000000" && b0 == "") b0 = s
+                L[NR] = ($6 ~ /\/libbinder\.so$/)
+            }
+            END {
+                if (lo == "" || b0 == "") exit
+                # end of libbinder: its last named mapping within 64 MB of the start
+                for (i = 1; i <= NR; i++) if (L[i] && S[i] >= b0 && S[i] < b0 + 67108864 && E[i] > bend) bend = E[i]
+                print "lib " n2h(lo) " " n2h(hi)
+                for (i = 1; i <= NR; i++)
+                    if (S[i] >= b0 && E[i] <= bend && P[i] ~ /^r.-.$/) print "map " n2d(S[i] / 4096) " " n2d((E[i] - S[i]) / 4096)
+            }' "$d/maps" 2>/dev/null)
+        lohex=
+        hihex=
+        found=
+        readable=
+        while read -r kind a b; do
+            if [ "$kind" = lib ]; then
+                lohex=$a
+                hihex=$b
+                continue
+            fi
+            # od prints zero-padded hex words: compared as strings ("x" keeps
+            # awk from reading them as numbers)
+            r=$(dd if="$d/mem" bs=4096 skip="$a" count="$b" 2>/dev/null |
+                od -A n -v -t x8 2>/dev/null | awk -v lo="x$lohex" -v hi="x$hihex" '
+                    { n++; for (i = 1; i <= NF; i++) if ("x" $i >= lo && "x" $i < hi) { print "found"; exit } }
+                    END { if (n) print "read" }')
+            case "$r" in *read*) readable=1 ;; esac
+            case "$r" in found*) readable=1; found=1; break ;; esac
+        done <<EOF
+$plan
+EOF
+        [ -n "$readable" ] || continue
+        [ -n "$found" ] && return 0
+        seen=1
+    done
+    [ -z "$seen" ] || echo reverted
+}
+
 # Reads the one-line status file the module writes each time the Play Store
 # starts, and the self-check result for that start. Sets loaded, packages,
-# hook (ok | api | field | binder | plt | list | unknown) and api.
+# hook (ok | api | field | binder | plt | list | reverted | unknown) and api.
 read_status() {
     loaded=0
     packages=0
@@ -512,6 +605,8 @@ read_status() {
         fi
         h=${res% *}
         a=${res#* }
+        # "active" in the log: check the hook is still in place
+        [ "$h" != ok ] || [ "$(hook_reverted)" != reverted ] || h=reverted
         echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
             rm -f "$HOOK_FILE.tmp.$$"
     fi
@@ -773,6 +868,13 @@ check_hook() {
     esac
     [ "$(cat "$NOTIFIED" 2>/dev/null)" = "$hook" ] && return 0
     echo "$hook" >"$NOTIFIED"
+    if [ "$hook" = reverted ]; then
+        notify play-detach-check \
+            "Play Detach does not work in the Play Store right now: your Zygisk undid its hook. Detached apps can get updates again. Update ReZygisk or use Zygisk Next, then reboot." \
+            "Play Detach сейчас не работает в Play Маркете: ваш Zygisk отменил его хук. Откреплённые приложения снова могут обновиться. Обновите ReZygisk или используйте Zygisk Next, затем перезагрузите телефон." \
+            "Play Detach 目前在 Play 商店中不工作：你的 Zygisk 撤销了它的 Hook。已分离的应用可能重新被更新。请更新 ReZygisk 或改用 Zygisk Next，然后重启设备。"
+        return 0
+    fi
     notify play-detach-check \
         "Play Detach does not work in the Play Store right now (step: $hook), probably after a Play Store or Android update. Detached apps can get updates again. Open Play Detach for details." \
         "Play Detach сейчас не работает в Play Маркете (шаг: $hook), вероятно после обновления Play Маркета или Android. Откреплённые приложения снова могут обновиться. Подробности в Play Detach." \
@@ -866,7 +968,9 @@ case "$cmd" in
         echo "store_started=$started"
         echo "not_loaded=$notloaded"
         echo "zygisk=$(zygisk_name)"
-        if [ "$hook" != ok ] && [ "$hook" != unknown ]; then
+        if [ "$hook" = reverted ]; then
+            echo "Problem: your Zygisk undid the module's hook in the Play Store. Update ReZygisk or use Zygisk Next."
+        elif [ "$hook" != ok ] && [ "$hook" != unknown ]; then
             echo "Problem: the module could not start in the Play Store (step: $hook)."
         elif [ "$notloaded" = 1 ]; then
             echo "Problem: the module did not load in the running Play Store. Is Zygisk active?"
@@ -927,9 +1031,28 @@ case "$cmd" in
         fi
         ;;
     history)
+        if [ "$1" = clear ]; then
+            # list changes append to the history under the list lock
+            list_lock
+            [ ! -f "$HISTORY" ] || : >"$HISTORY" || die "cannot clear $HISTORY"
+            echo "History cleared"
+            exit 0
+        fi
         n=${1:-20}
-        case "$n" in '' | *[!0-9]*) die "use: history [count]" ;; esac
+        case "$n" in '' | *[!0-9]*) die "use: history [count|clear]" ;; esac
         [ ! -f "$HISTORY" ] || tail -n "$n" "$HISTORY"
+        ;;
+    autolog)
+        case "$1" in
+            clear)
+                # a scan writes the log under the scan lock
+                take_lock "$DATA_DIR/scan.lock" 100 120 || die "a scan is running, try again"
+                [ ! -f "$AUTO_LOG" ] || : >"$AUTO_LOG" || die "cannot clear $AUTO_LOG"
+                echo "Log of automatically detached apps cleared"
+                ;;
+            '') [ ! -f "$AUTO_LOG" ] || cat "$AUTO_LOG" ;;
+            *) die "use: autolog [clear]" ;;
+        esac
         ;;
     autoskip)
         case "$1" in

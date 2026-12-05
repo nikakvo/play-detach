@@ -40,6 +40,8 @@ Play 商店会自行更新应用，即使你已经为它们关闭了自动更新
 2. 在你的 root 管理器中安装它，然后重启设备。
 3. 打开模块的 WebUI，打开你想分离的应用旁边的开关。
 
+注意会检查 Play Integrity 的应用：银行应用以及反垃圾检查严格的应用（例如 Discord）会向 Play 商店确认自己是否为正版。分离这些应用可能导致检查失败，极少数情况下还会导致账号被锁定。除非确有需要，请不要分离这类应用。
+
 ## 命令行
 
 ```
@@ -54,6 +56,8 @@ su -c '/data/adb/modules/play-detach/play-detach autobackup off'
 su -c '/data/adb/modules/play-detach/play-detach autodetach on'
 su -c '/data/adb/modules/play-detach/play-detach autoskip add com.aurora.store'
 su -c '/data/adb/modules/play-detach/play-detach history'
+su -c '/data/adb/modules/play-detach/play-detach history clear'
+su -c '/data/adb/modules/play-detach/play-detach autolog'
 su -c '/data/adb/modules/play-detach/play-detach help'
 ```
 
@@ -70,6 +74,8 @@ su -c 'logcat -d -s PlayDetach'
 ```
 
 出现 `active in Play Store` 这一行，说明它正在运行。
+
+如果状态显示 `你的 Zygisk 撤销了 Play 商店中的 Hook`，说明模块已启动，但你的 Zygisk 随后移除了 Hook（部分 ReZygisk 版本会这样做）。请更新 ReZygisk 或改用 Zygisk Next，然后重启设备。
 
 ## 工作原理
 

@@ -900,8 +900,13 @@ async function chooseLang(l) {
 // WebUI opens, the file and the module description are made to match the
 // language on the page, so they can never stay different.
 async function syncLangFromFile() {
-  const r = await exec(`cat ${LANG_FILE} 2>/dev/null; echo; sed -n 's/^description=//p' ${MODDIR}/module.prop`);
-  const [file = "", desc = ""] = r.stdout.split("\n").map((x) => x.trim());
+  // Tagged lines, so a missing or empty file never shifts the description
+  const r = await exec(
+    `printf 'L=%s\\n' "$(head -n 1 ${LANG_FILE} 2>/dev/null)"; sed -n 's/^description=/D=/p' ${MODDIR}/module.prop`
+  );
+  const tag = (k) => (r.stdout.match(new RegExp(`^${k}=(.*)$`, "m")) || [, ""])[1].trim();
+  const file = tag("L");
+  const desc = tag("D");
   if (!I18N.hasSaved() && I18N.isLang(file) && file !== I18N.lang) {
     I18N.set(file);
     relabel();
@@ -920,7 +925,7 @@ function setStatus(state, text) {
 }
 
 // Steps the module reports when it cannot start in the Play Store
-const FAIL_STEPS = ["field", "binder", "plt", "api", "list"];
+const FAIL_STEPS = ["field", "binder", "plt", "api", "list", "reverted"];
 
 // Last result of play-detach status, for the Status and settings sheet
 let st = null;
@@ -1185,6 +1190,26 @@ function renderHistory() {
   );
 }
 
+// Clears one of the two logs in Status and settings after a confirm.
+// Only the logs are cleared: the list of detached apps stays as it is.
+function askClear(kind) {
+  const auto = kind === "auto";
+  confirmAsk(t(auto ? "c_clear_auto_title" : "c_clear_hist_title"), t(auto ? "c_clear_auto_text" : "c_clear_hist_text"), t("clear"), async () => {
+    const res = await change(`${CLI} ${auto ? "autolog" : "history"} clear`);
+    if (res.errno !== 0) {
+      toast(res.stderr.trim() || t("e_clear"), true);
+      return;
+    }
+    try {
+      if (auto) await loadAutoLog();
+      else await loadHistory();
+    } catch {}
+    if (auto) showAutoNote();
+    await refreshStatus();
+    toast(t("t_cleared"));
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Installers whose apps are never detached automatically (play-detach autoskip)
 // ---------------------------------------------------------------------------
@@ -1312,7 +1337,56 @@ async function setAutoDetach(on) {
 // Setup
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Back button: every open sheet (app menu, file picker, Status and settings,
+// confirm) gets its own browser history entry, so the phone's back button
+// closes the top sheet first and leaves the module only when none is open.
+// The root manager's WebView goes back in history while it can, and leaves
+// the module when there is nothing to go back to.
+// ---------------------------------------------------------------------------
+
+const SHEETS = ["appsheet", "picker", "settings", "confirm"];
+const sheetStack = []; // ids of the open sheets, the top one last
+let historySyncing = false; // a history.go() of our own is on its way
+
+// Makes the number of history entries above the page match the open sheets
+function syncSheetHistory() {
+  if (historySyncing) return;
+  const depth = (history.state && history.state.pdSheet) || 0;
+  if (depth > sheetStack.length) {
+    historySyncing = true;
+    history.go(sheetStack.length - depth);
+    return;
+  }
+  for (let d = depth + 1; d <= sheetStack.length; d++) history.pushState({ pdSheet: d }, "");
+}
+
+function setupBack() {
+  const watch = new MutationObserver((records) => {
+    for (const r of records) {
+      const id = r.target.id;
+      const at = sheetStack.indexOf(id);
+      if (!r.target.hidden && at < 0) sheetStack.push(id);
+      else if (r.target.hidden && at >= 0) sheetStack.splice(at, 1);
+    }
+    syncSheetHistory();
+  });
+  for (const id of SHEETS) watch.observe($(id), { attributes: true, attributeFilter: ["hidden"] });
+  window.addEventListener("popstate", () => {
+    if (historySyncing) {
+      historySyncing = false;
+      syncSheetHistory();
+      return;
+    }
+    // The back button: close the sheets above the history entry now shown
+    const depth = (history.state && history.state.pdSheet) || 0;
+    while (sheetStack.length > depth) $(sheetStack.pop()).hidden = true;
+  });
+  syncSheetHistory(); // a reload with a sheet entry on top goes back to the page
+}
+
 function setupUi() {
+  setupBack();
   I18N.menu(chooseLang);
 
   const search = $("search");
@@ -1362,6 +1436,8 @@ function setupUi() {
     ask(t("c_reattach_title"), t("c_reattach_text"), t("reattach_all"), reattachAll)
   );
   confirmAsk = ask;
+  $("recent-clear").addEventListener("click", () => askClear("auto"));
+  $("hist-clear").addEventListener("click", () => askClear("hist"));
   $("backup").addEventListener("click", () => openPicker("save"));
 
   $("side").addEventListener("click", () => {
