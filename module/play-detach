@@ -441,6 +441,40 @@ $1
 EOF_LINES
 }
 
+# App id of the Play Store (its uid without the user part), saved by scan;
+# nothing when it is not known
+store_app() {
+    read_store
+    case "$store_uid" in '' | *[!0-9]* | ??????????*) return 0 ;; esac
+    echo $((store_uid % 100000))
+}
+
+# log_own <uid column> <Play Store app id>: true for a log line the module
+# can have written. It logs as root (the companion, and the Play Store
+# process before it drops its rights), so a line of another app is not its
+# own. A line without a uid, or an unknown app id: as before.
+log_own() {
+    [ -n "$1" ] && [ -n "$2" ] || return 0
+    case "$1" in
+        root | 0) return 0 ;;
+        '' | *[!0-9]* | ??????????*) return 1 ;;
+    esac
+    [ $(($1 % 100000)) = "$2" ]
+}
+
+# proc_own <proc dir> <Play Store app id>: true when the process runs as the
+# Play Store (any process can give itself the Play Store's name). A status
+# that cannot be read, or an unknown app id: as before.
+proc_own() {
+    [ -n "$2" ] || return 0
+    pu=
+    while read -r k v _; do
+        [ "$k" = Uid: ] && pu=$v && break
+    done 2>/dev/null <"$1/status"
+    case "$pu" in '') return 0 ;; *[!0-9]* | ??????????*) return 1 ;; esac
+    [ $((pu % 100000)) = "$2" ]
+}
+
 # Self-check: the module logs one line in every Play Store process, either
 # "active in Play Store ... API <n>" or the step that failed. Right after the
 # Play Store starts (status file changed) that line is read from the log and
@@ -451,8 +485,20 @@ hook_from_log() {
     since=$(($1 - 2))
     step=
     level=0
-    logcat -d -v epoch -s PlayDetach 2>/dev/null | {
-        while read -r ts _pid _tid lvl rest; do
+    app=$(store_app)
+    logcat -d -v epoch -v uid -s PlayDetach 2>/dev/null | {
+        while read -r ts a b c d rest; do
+            # "<time> <uid> <pid> <tid> <level> <tag>: <text>"; a line
+            # without the uid column has one field less
+            if [ ${#d} = 1 ]; then
+                who=$a lvl=$d
+            elif [ ${#c} = 1 ]; then
+                who='' lvl=$c rest="$d $rest"
+            else
+                continue
+            fi
+            # any app can log with this tag: a line of another app is skipped
+            log_own "$who" "$app" || continue
             sec=${ts%%.*}
             case "$sec" in '' | *[!0-9]*) continue ;; esac
             [ "$sec" -ge "$since" ] || continue
@@ -483,6 +529,7 @@ hook_from_log() {
 # not readable), so a doubt never turns the status red.
 hook_reverted() {
     seen=
+    app=$(store_app)
     set +f
     pids=$(echo "$PROC"/[0-9]*)
     set -f
@@ -491,6 +538,7 @@ hook_reverted() {
         name=
         read -r name 2>/dev/null <"$d/cmdline"
         case "$name" in "$STORE" | "$STORE:"*) ;; *) continue ;; esac
+        proc_own "$d" "$app" || continue
         # One awk pass over the maps: the module library range, then the
         # readable, not executable mappings that lie inside libbinder.so
         # (named or anonymous: the RELRO part with the GOT is often remapped).
@@ -539,6 +587,7 @@ hook_reverted() {
         hihex=
         found=
         readable=
+        short=
         while read -r kind a b; do
             if [ "$kind" = lib ]; then
                 lohex=$a
@@ -551,13 +600,14 @@ hook_reverted() {
                 od -A n -v -t x8 2>/dev/null | awk -v lo="x$lohex" -v hi="x$hihex" '
                     { n++; for (i = 1; i <= NF; i++) if ("x" $i >= lo && "x" $i < hi) { print "found"; exit } }
                     END { if (n) print "read" }')
-            case "$r" in *read*) readable=1 ;; esac
+            case "$r" in *read*) readable=1 ;; *) short=1 ;; esac
             case "$r" in found*) readable=1; found=1; break ;; esac
         done <<EOF
 $plan
 EOF
-        [ -n "$readable" ] || continue
         [ -n "$found" ] && return 0
+        # a mapping that gave no bytes (the process ended mid-read): cannot tell
+        [ -n "$readable" ] && [ -z "$short" ] || continue
         seen=1
     done
     [ -z "$seen" ] || echo reverted
@@ -609,23 +659,31 @@ read_status() {
         [ "$h" != ok ] || [ "$(hook_reverted)" != reverted ] || h=reverted
         echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
             rm -f "$HOOK_FILE.tmp.$$"
+    elif [ "$h" = ok ] && [ "$(hook_reverted)" = reverted ]; then
+        # ok was stored for this start, but the hook can be undone later:
+        # check it again on each read (the slow log read stays cached)
+        h=reverted
+        echo "hook=$h api=$a at=$loaded" >"$HOOK_FILE.tmp.$$" && mv -f "$HOOK_FILE.tmp.$$" "$HOOK_FILE" ||
+            rm -f "$HOOK_FILE.tmp.$$"
     fi
     hook=$h
     api=$a
 }
 
 # Reads the Play Store version saved by scan. Sets store_code, store_name,
-# store_changed (0 = not changed since it was first seen).
+# store_changed (0 = not changed since it was first seen), store_uid.
 read_store() {
     store_code=
     store_name=
     store_changed=0
+    store_uid=
     [ -f "$STORE_FILE" ] || return 0
     for kv in $(cat "$STORE_FILE"); do
         case "$kv" in
             code=*) store_code=${kv#code=} ;;
             name=*) store_name=${kv#name=} ;;
             changed=*) store_changed=${kv#changed=} ;;
+            uid=*) store_uid=${kv#uid=} ;;
         esac
     done
 }
@@ -636,9 +694,12 @@ scan_store() {
     # The dump is too big for a command argument (printf is not built into
     # the Android shell), so it is piped straight into sed.
     vals=$(dumpsys package "$STORE" 2>/dev/null |
-        sed -n -e 's/.*versionCode=\([0-9][0-9]*\).*/C \1/p' -e 's/.*versionName=\([^ ]*\).*/N \1/p')
+        sed -n -e 's/.*versionCode=\([0-9][0-9]*\).*/C \1/p' -e 's/.*versionName=\([^ ]*\).*/N \1/p' \
+            -e 's/^[[:space:]]*userId=\([0-9][0-9]*\).*/U \1/p' -e 's/^[[:space:]]*appId=\([0-9][0-9]*\).*/U \1/p')
     code=$(lines_of "$vals" | sed -n 's/^C //p' | head -n 1)
     name=$(lines_of "$vals" | sed -n 's/^N //p' | head -n 1)
+    # its uid: the self-check uses only the Play Store's own processes
+    uid=$(lines_of "$vals" | sed -n 's/^U //p' | head -n 1)
     [ -n "$code" ] || return 0
     read_store
     if [ -z "$store_code" ]; then
@@ -648,8 +709,8 @@ scan_store() {
     else
         changed=$store_changed
     fi
-    [ "$store_code" = "$code" ] && [ "$store_name" = "$name" ] && return 0
-    echo "code=$code name=${name:-?} changed=$changed" >"$STORE_FILE.tmp.$$" &&
+    [ "$store_code" = "$code" ] && [ "$store_name" = "$name" ] && [ "$store_uid" = "$uid" ] && return 0
+    echo "code=$code name=${name:-?} changed=$changed${uid:+ uid=$uid}" >"$STORE_FILE.tmp.$$" &&
         mv -f "$STORE_FILE.tmp.$$" "$STORE_FILE" || rm -f "$STORE_FILE.tmp.$$"
 }
 
@@ -665,8 +726,9 @@ user_apps() {
 # new sideloaded apps are detached. "scan_apps snapshot" only remembers the
 # current apps (used when auto-detach is turned on, so nothing old is touched).
 scan_apps() {
-    cur=$(user_apps) || return 0 # pm failed, try next time
-    [ -n "$cur" ] || return 0 # package manager not ready, try next time
+    # pm failed or the package manager is not ready: nothing is done, the
+    # next scan tries again
+    cur=$(user_apps) && [ -n "$cur" ] || return 1
     # mksh keeps a here-document (lines_of) in a temporary file: when that
     # cannot be written (full /data) it prints nothing, so every app would
     # look new or removed. Nothing is done then.
@@ -725,7 +787,15 @@ $what "*) echo "$ts $what" ;; esac ;;
         fi
     fi
 
-    # Remember the current apps before acting, so a failure never repeats.
+    # New apps to detach: the list lock is taken first, so a busy list stops
+    # the scan before anything is written
+    detach=
+    if [ -n "$found" ] && [ "$n" -le "$MAX_AUTO" ]; then
+        detach=1
+        list_lock
+    fi
+
+    # Remember the current apps (seen.list), in a temporary file first.
     # Written only when an app was installed or removed: the WebUI reads its
     # time to see that the app list changed.
     # A failed write (full /data) must not replace the list: nothing is
@@ -738,10 +808,25 @@ $what "*) echo "$ts $what" ;; esac ;;
         rm -f "$SEEN.tmp.$$"
         return 1
     }
+    # The new apps are detached before they are remembered: when the list
+    # cannot be changed (full, a failed write) they stay new, and the next
+    # scan tries again
+    if [ -n "$detach" ]; then
+        # shellcheck disable=SC2086 # $found is a list of checked package names
+        printf '%s\n' $found | write_list auto merge || {
+            rm -f "$SEEN.tmp.$$"
+            return 1
+        }
+        auto_backup
+        restart_store
+    fi
     if cmp -s "$SEEN.tmp.$$" "$SEEN"; then
         rm -f "$SEEN.tmp.$$"
     else
-        mv -f "$SEEN.tmp.$$" "$SEEN"
+        mv -f "$SEEN.tmp.$$" "$SEEN" || {
+            rm -f "$SEEN.tmp.$$"
+            return 1
+        }
         chmod 600 "$SEEN" 2>/dev/null
     fi
 
@@ -754,13 +839,6 @@ $what "*) echo "$ts $what" ;; esac ;;
             "Сразу установлено $n новых приложений, вероятно восстановление из бэкапа. Они не откреплены автоматически. Проверьте их в Play Detach." \
             "一次性安装了 $n 个新应用，很可能是从备份恢复的。它们没有被自动分离。请打开 Play Detach 查看。"
     else
-        if [ -n "$found" ]; then
-            list_lock
-            # shellcheck disable=SC2086 # $found is a list of checked package names
-            printf '%s\n' $found | write_list auto merge || return 1
-            auto_backup
-            restart_store
-        fi
         for p in $found $kept; do echo "$now $p" >>"$AUTO_LOG"; done
         en=
         ru=
@@ -799,8 +877,12 @@ scan_lock() {
 
 # Start time (epoch) of the running Play Store, 0 if it does not run.
 store_started() {
-    pid=$(pidof "$STORE" 2>/dev/null)
-    pid=${pid%% *}
+    # the first one that runs as the Play Store (any process can take its name)
+    pid=
+    app=$(store_app)
+    for p in $(pidof "$STORE" 2>/dev/null); do
+        proc_own "/proc/$p" "$app" && pid=$p && break
+    done
     sl=
     [ -n "$pid" ] && read -r sl 2>/dev/null <"/proc/$pid/stat"
     [ -n "$sl" ] || {
@@ -894,16 +976,27 @@ case "$cmd" in
         [ $# -gt 0 ] || die "no package given"
         check_pkgs "$@"
         list_lock
+        before=$(read_list) || exit 1
         printf '%s\n' "$@" | write_list user merge || exit 1
         auto_backup
         restart_store
-        for p in "$@"; do echo "Detached: $p"; done
+        for p in "$@"; do
+            case "
+$before
+" in
+                *"
+$p
+"*) echo "Already detached: $p" ;;
+                *) echo "Detached: $p" ;;
+            esac
+        done
         ;;
     remove)
         [ $# -gt 0 ] || die "no package given"
         check_pkgs "$@"
         list_lock
         current=$(read_list) || exit 1
+        before=$current
         for p in "$@"; do
             current=$(printf '%s\n' "$current" | grep -vxF "$p")
             [ $? -lt 2 ] || die "cannot read $LIST" # 1 = no line left
@@ -911,7 +1004,16 @@ case "$cmd" in
         { [ -z "$current" ] || printf '%s\n' "$current"; } | write_list user || exit 1
         auto_backup
         restart_store
-        for p in "$@"; do echo "Re-attached: $p"; done
+        for p in "$@"; do
+            case "
+$before
+" in
+                *"
+$p
+"*) echo "Re-attached: $p" ;;
+                *) echo "Not on the list: $p" ;;
+            esac
+        done
         ;;
     set)
         check_pkgs "$@"
@@ -928,6 +1030,7 @@ case "$cmd" in
         echo "All apps re-attached"
         ;;
     import)
+        [ -n "$1" ] || die "use: import <file>"
         [ -f "$1" ] || die "file not found: $1"
         pkgs=$(read_pkg_file "$1") || exit 1
         [ -n "$pkgs" ] || die "no packages in $1"
@@ -961,6 +1064,7 @@ case "$cmd" in
         echo "api=$api"
         echo "store_version=${store_name:-unknown}"
         echo "store_changed=$store_changed"
+        echo "store_uid=$store_uid"
         if [ -f "$AUTO_FLAG" ]; then echo "autodetach=on"; else echo "autodetach=off"; fi
         echo "apps_changed=$(stat -c %Y "$SEEN" 2>/dev/null || echo 0)"
         echo "history_changed=$(stat -c %Y "$HISTORY" 2>/dev/null || echo 0)"
@@ -1001,8 +1105,11 @@ case "$cmd" in
         ;;
     autobackup)
         case "$1" in
-            on) rm -f "$DATA_DIR/no-auto-backup" && auto_backup ;;
-            off) mkdir -p "$DATA_DIR" && touch "$DATA_DIR/no-auto-backup" ;;
+            on)
+                rm -f "$DATA_DIR/no-auto-backup" || die "autobackup on: cannot remove $DATA_DIR/no-auto-backup"
+                auto_backup
+                ;;
+            off) mkdir -p "$DATA_DIR" && touch "$DATA_DIR/no-auto-backup" || die "autobackup off: cannot write $DATA_DIR/no-auto-backup" ;;
             '') ;;
             *) die "use: autobackup [on|off]" ;;
         esac
@@ -1015,12 +1122,16 @@ case "$cmd" in
     autodetach)
         case "$1" in
             on)
-                mkdir -p "$DATA_DIR" && touch "$AUTO_FLAG"
                 # Remember the apps installed now: only apps installed from
-                # here on are detached automatically.
-                scan_lock && scan_apps snapshot
+                # here on are detached automatically. Under the scan lock and
+                # before the flag is set, so a scan running now never takes
+                # them for new; when they cannot be remembered nothing is
+                # turned on.
+                take_lock "$DATA_DIR/scan.lock" 100 120 || die "a scan is running, try again"
+                scan_apps snapshot || die "cannot remember the installed apps, try again"
+                touch "$AUTO_FLAG" || die "cannot write $AUTO_FLAG"
                 ;;
-            off) rm -f "$AUTO_FLAG" ;;
+            off) rm -f "$AUTO_FLAG" || die "autodetach off: cannot remove $AUTO_FLAG" ;;
             '') ;;
             *) die "use: autodetach [on|off]" ;;
         esac
@@ -1084,7 +1195,11 @@ case "$cmd" in
         scan_lock || die "a scan is already running"
         scan_store
         scan_apps
+        scan_rc=$?
         trim_history
+        # a scan that stopped (the background watcher tries again) is
+        # reported, never as done
+        [ "$scan_rc" = 0 ] || die "the scan could not finish, try again"
         echo "Scan done, auto-detach is $([ -f "$AUTO_FLAG" ] && echo on || echo off)"
         ;;
     check)

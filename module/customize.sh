@@ -177,9 +177,14 @@ if [ -d "$STORAGE/Download" ]; then
         # Made by v1.1.0 - v1.5.0, whose label lost the Download categories
         # (busybox stat): give it and its own backup files the right one
         set_ctx "$STORAGE/Download" "$BDIR"
-        for pd_f in "$BDIR"/play-detach*.txt; do
-            [ -f "$pd_f" ] && [ ! -L "$pd_f" ] && set_ctx "$BDIR" "$pd_f"
-        done
+        # from inside the folder checked: a link put at its name later is
+        # never followed to the files behind it
+        (
+            cd -P "$BDIR" && [ "$(pwd -P)" = "$(cd -P "$STORAGE" && pwd -P)/Play-Detach" ] || exit 1
+            for pd_f in play-detach*.txt; do
+                [ -f "$pd_f" ] && [ ! -L "$pd_f" ] && set_ctx . "$pd_f"
+            done
+        )
     fi
     # First automatic backup of an existing list
     if [ -d "$BDIR" ] && [ ! -L "$BDIR" ] && [ -s "$DATA_DIR/detach.list" ] && [ ! -f "$DATA_DIR/no-auto-backup" ]; then
