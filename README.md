@@ -98,7 +98,7 @@ ANDROID_NDK_HOME=/path/to/android-ndk-r29 ./build.sh
 
 The module zip is written to `out/`. Without `ANDROID_NDK_HOME`, `build.sh` looks for the NDK in `~/android-ndk-r29`.
 
-Tests: `sh tests/run.sh` runs the real scripts with stub Android commands and a fake data folder (no phone and no root needed). Set `SH` to another shell (for example `SH=mksh`) to test with the shell the phone uses. The tests are not part of the module zip.
+Tests: `sh tests/run.sh` runs the real scripts with stub Android commands and a fake data folder (no phone and no root needed). Set `SH` to another shell (for example `SH=mksh`) to test with the shell the phone uses. The native tests build the list parser and the companion with the host C++ compiler and are skipped without one. The tests are not part of the module zip.
 
 | Part | Source | Built with |
 |---|---|---|

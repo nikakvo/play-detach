@@ -1,28 +1,16 @@
 # Changelog
 
-## Unreleased
+## v1.5.3
 
-- Only the Play Store's own processes get the list of detached apps: another app that names a process after the Play Store no longer receives your list, and can no longer make the self-check say "Active" for it
-- The self-check uses only the Play Store's own processes: another app that gives a process the Play Store's name can no longer hide an undone hook or make the status say the module did not load. The Play Store's uid is saved by the background scan (`store_uid=` in `play-detach status`)
-- The self-check and the status line read only the module's own log lines: a line another app logs with the PlayDetach tag can no longer hide a failure or show a false one (with its notification)
-- When your Zygisk undoes the hook after the status was first read as "Active" for this Play Store start, the status line now turns red too; the hook is checked again on each status read
-- A Play Store process that closes while the self-check reads it no longer turns the status line red with "your Zygisk undid the hook"
-- Turning on the automatic detach no longer detaches apps that were already installed at that moment: it waits for a scan that is running and turns on only after the installed apps are remembered. When they cannot be read or saved, or the scan does not end, it reports an error and the setting stays as it was
-- `play-detach scan` reports an error instead of "Scan done" when the scan could not finish (for example when the package manager fails)
-- A new sideloaded app is no longer left out of the automatic detach when a scan cannot change the list (the list is full, or busy with another change): the app is not remembered as seen until it is detached, so a later scan detaches it
-- `play-detach autobackup on|off` and `autodetach off` exit with an error naming the setting when the change cannot be saved, instead of exit 0; the WebUI then puts the switch back and shows the error
-- When the installer fixes the label of an existing Play-Detach folder, it relabels the backup files from inside that folder, so a link put at the folder's name in the meantime is never followed to other files
-- When `play-detach status` fails, the status line turns red with the error instead of showing "Active" from an old log line, and the WebUI keeps the values of the last status it could read
-- When the command line cannot run at all, the WebUI shows the error instead of "No apps detached"
-- When the list of detached apps cannot be read after an app is installed or removed, the WebUI keeps showing the detached apps instead of showing them all as attached
-- After a restore whose list then cannot be read, the WebUI shows only the read error, no longer followed by "Restored 0 package(s)"
-- When the history of changes cannot be read, Recent changes keeps the entries it showed instead of going empty
-- When the status cannot be read, Status and settings no longer says the Play Store has not started since the module was installed
-- The app menu reads the app's version again when it opens, so an app updated while the WebUI is open no longer shows its old version
-- New: the app menu (long-press an app) shows the installed version, the one a detached app stays on
-- `play-detach add` says "Already detached" for an app that was already on the list, `remove` says "Not on the list" for one that was not, and `import` without a file shows how to use it
-- The README lists the `set`, `import` and `scan` commands
-- More tests in `sh tests/run.sh`: the self-check, the status lines and notifications, autodetach, scan, autobackup, post-fs-data.sh, the installer language, the WebUI and the native list parser, binder check and companion (these need a host C++ compiler)
+- New: the app menu (long-press an app) shows the installed version, the one a detached app stays on; it is read again each time the menu opens
+- Only the Play Store's own processes get your list of detached apps: another app that names a process after the Play Store no longer receives it
+- The self-check trusts only the Play Store's own processes and the module's own log lines, so another app can no longer hide a failure, show a false one (with its notification) or make the status say "Active"
+- When your Zygisk undoes the hook later in a Play Store start that already showed "Active", the status line now turns red too; a Play Store process that closes during the check no longer turns it red by mistake
+- Turning on the automatic detach no longer detaches apps that were already installed; a new sideloaded app that could not be detached at once (list full or busy) is detached by a later scan instead of being skipped
+- `play-detach scan`, `autobackup on|off` and `autodetach on|off` report an error when they cannot finish or save the change, and the WebUI puts the switch back; `add` says "Already detached", `remove` says "Not on the list" and `import` without a file shows how to use it
+- When the status, the list, the history or a restored list cannot be read, the WebUI shows the error and keeps what it showed before, instead of "Active" from an old log line, all apps as attached, an empty Recent changes or "Restored 0 package(s)"
+- The installer relabels the backups of an existing Play-Detach folder from inside that folder, so a link put at its name is never followed
+- Thanks to Ivan Angelov (ivangotoy) for finding and fixing all of the above
 
 ## v1.5.2
 
