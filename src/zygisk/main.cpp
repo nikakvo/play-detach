@@ -49,6 +49,9 @@ namespace {
 constexpr char kStorePkg[] = "com.android.vending";
 constexpr char kListPath[] = "/data/adb/play-detach/detach.list";
 constexpr char kStatusPath[] = "/data/adb/play-detach/status";
+// Owned by the Play Store's uid (device-encrypted storage: there before the
+// first unlock too): any app can name a process com.android.vending
+constexpr char kStoreData[] = "/data/user_de/0/com.android.vending";
 constexpr char kBinderLib[] = "/libbinder.so";
 constexpr char kTransactSym[] = "_ZN7android14IPCThreadState8transactEijRKNS_6ParcelEPS1_j";
 
@@ -194,11 +197,28 @@ void writeStatus(size_t count) {
     if (!ok || rename(tmp, kStatusPath) != 0) unlink(tmp);
 }
 
-// Runs as root in the Zygisk companion daemon. Protocol: uint32 size, then
-// size bytes of detach.list. A size of 0 means "nothing to do".
+// True when uid (any user) is the Play Store's app, or when that app id
+// cannot be read (then as before).
+bool storeUid(uint32_t uid) {
+    struct stat st;
+    if (stat(kStoreData, &st) != 0) return true;
+    return uid % 100000 == st.st_uid % 100000;
+}
+
+// Runs as root in the Zygisk companion daemon. Protocol: the process sends
+// its uid (uint32), then gets uint32 size and size bytes of detach.list. A
+// size of 0 means "nothing to do": also the answer to a process of another
+// app that took the Play Store's name (no list, no status, no log line).
 void companionHandler(int client) {
     uint32_t size = 0;
     char* data = nullptr;
+
+    uint32_t uid = 0;
+    if (!readAll(client, &uid, sizeof(uid))) return;
+    if (!storeUid(uid)) {
+        writeAll(client, &size, sizeof(size));
+        return;
+    }
 
     bool tooBig = false;
     int fd = open(kListPath, O_RDONLY | O_CLOEXEC);
@@ -228,7 +248,7 @@ void companionHandler(int client) {
     free(data);
 }
 
-bool loadListFromCompanion(zygisk::Api* api) {
+bool loadListFromCompanion(zygisk::Api* api, uint32_t uid) {
     int fd = api->connectCompanion();
     if (fd < 0) {
         LOGE("connectCompanion failed");
@@ -236,7 +256,7 @@ bool loadListFromCompanion(zygisk::Api* api) {
     }
 
     uint32_t size = 0;
-    bool ok = readAll(fd, &size, sizeof(size));
+    bool ok = writeAll(fd, &uid, sizeof(uid)) && readAll(fd, &size, sizeof(size));
     if (ok && size > 0 && size <= kMaxListBytes) {
         g_listBuf = static_cast<char*>(malloc(size));
         ok = g_listBuf && readAll(fd, g_listBuf, size);
@@ -448,7 +468,7 @@ class PlayDetach : public zygisk::ModuleBase {
         // once the process runs as the app (ReZygisk 2c1d0df stats files under
         // /data/adb, which the app cannot reach). If nothing was hooked, the
         // library is unloaded.
-        if (!store || !loadListFromCompanion(api_) || !installHook(api_, env_)) unload();
+        if (!store || !loadListFromCompanion(api_, static_cast<uint32_t>(args->uid)) || !installHook(api_, env_)) unload();
     }
 
     void preServerSpecialize(zygisk::ServerSpecializeArgs*) override { unload(); }

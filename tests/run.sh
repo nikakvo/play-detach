@@ -155,12 +155,12 @@ cat >"$STUBS/mkdir" <<EOF
 #!/bin/sh
 if [ -n "\$PD_TEST_MKDIR_TO" ]; then
     for a; do case "\${a##*/}" in .play-detach-install.*)
-        $REAL_MKDIR "\$@" && mv "\$a" "\$PD_TEST_MKDIR_TO" && ln -s "\$PD_TEST_MKDIR_TO" "\$a"; exit; esac; done
+        $REAL_MKDIR "\$@" && $(command -v mv) "\$a" "\$PD_TEST_MKDIR_TO" && ln -s "\$PD_TEST_MKDIR_TO" "\$a"; exit; esac; done
 fi
 # PD_TEST_STAGE_TO: the same for the shared-storage staging folders
 if [ -n "\$PD_TEST_STAGE_TO" ]; then
     for a; do case "\${a##*/}" in .play-detach-backup.* | .play-detach-folder.*)
-        $REAL_MKDIR "\$@" && mv "\$a" "\$PD_TEST_STAGE_TO" && ln -s "\$PD_TEST_STAGE_TO" "\$a"; exit; esac; done
+        $REAL_MKDIR "\$@" && $(command -v mv) "\$a" "\$PD_TEST_STAGE_TO" && ln -s "\$PD_TEST_STAGE_TO" "\$a"; exit; esac; done
 fi
 # PD_TEST_STAGE_UID: the backup staging folder is made owned by that uid
 if [ -n "\$PD_TEST_STAGE_UID" ]; then
@@ -367,6 +367,21 @@ check "takeover folders of an earlier lock: removed by the next holder" [ ! -e "
 check "takeover folder of the lock held: kept" [ -d "$own" ]
 check "takeover folders: the holder stopped in its change" [ -e "$C/o.reached" ]
 "$REAL_RM" -rf "$own"
+# A waiter whose takeover folder is removed (with the stale lock) by the
+# holder's cleanup right after it made it: it finds the lock gone, takes a
+# new one quietly (no rmdir error). The mkdir wrapper does that removal.
+fresh
+mkdir "$PD_DATA_DIR/list.lock"
+touch -t 200001010000 "$PD_DATA_DIR/list.lock"
+mkdir -p "$WORK/gonestub"
+printf '%s\n' '#!/bin/sh' "$REAL_MKDIR \"\$@\" || exit" \
+    "case \"\$1\" in */list.lock.takeover.*) $REAL_RM -rf \"\${1%%.takeover.*}\" \"\$1\"; : >\"$C/gone.reached\" ;; esac" \
+    >"$WORK/gonestub/mkdir"
+chmod 755 "$WORK/gonestub/mkdir"
+PATH="$WORK/gonestub:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" add com.example.a >"$C/out" 2>"$C/err"
+check "takeover folder removed under the waiter: add works" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = com.example.a ]' sh $? "$PD_DATA_DIR/detach.list"
+check "takeover folder removed under the waiter: no error printed" [ ! -s "$C/err" ]
+check "takeover folder removed under the waiter: removal done" [ -e "$C/gone.reached" ]
 
 # A command killed while taking a stale lock over leaves its takeover
 # behind. Two waiters then: B stops right before it would remove that old
@@ -938,7 +953,7 @@ check "history clear: new changes logged again" grep -q ' reattach user com.exam
 # process whose libbinder data page holds (or not) a pointer into the module
 fake_proc() { # fake_proc <dir> <hooked|reverted> [<base address, hex>]
     P=$1/1234
-    B=$((0x${3:-0}))
+    B=${3:-0}
     mkdir -p "$P"
     printf 'com.android.vending\0' >"$P/cmdline"
     # the addresses as the kernel prints them: at least 8 hex digits
@@ -954,7 +969,7 @@ EOF
     : >"$P/mem"
     # the pointer in the anonymous RELRO page at +0x13760 (little endian):
     # into the module when hooked, back into libbinder when undone
-    if [ "$2" = hooked ]; then ptr=$(printf '%016x' $((B + 0x20a10))); else ptr=$(printf '%016x' $((B + 0x12500))); fi
+    if [ "$2" = hooked ]; then ptr=$(fp_sum 0x20a10 16); else ptr=$(fp_sum 0x12500 16); fi
     # bytes as octal escapes (dash printf has no \x)
     esc=
     i=15
@@ -963,10 +978,22 @@ EOF
         i=$((i - 2))
     done
     printf "$esc" |
-        dd of="$P/mem" bs=1 seek=$((B + 0x13760)) conv=notrunc 2>/dev/null
-    dd if=/dev/zero of="$P/mem" bs=1 count=1 seek=$((B + 0x24fff)) conv=notrunc 2>/dev/null
+        dd of="$P/mem" bs=1 seek="$(fp_sum 0x13760 dec)" conv=notrunc 2>/dev/null
+    dd if=/dev/zero of="$P/mem" bs=1 count=1 seek="$(fp_sum 0x24fff dec)" conv=notrunc 2>/dev/null
 }
-fp_addr() { printf '%08x' $((B + $1)); }
+fp_addr() { fp_sum "$1" 8; }
+# fp_sum <offset, 0x hex> <hex width | dec>: base B (hex) + offset, summed in
+# awk (the shell's arithmetic is 32-bit in mksh: real addresses wrap there)
+fp_sum() {
+    awk -v b="$B" -v o="${1#0x}" -v w="$2" '
+        function h2n(h,  i, n) { n = 0; for (i = 1; i <= length(h); i++) n = n * 16 + index("0123456789abcdef", substr(h, i, 1)) - 1; return n }
+        BEGIN {
+            n = h2n(b) + h2n(o); k = (w == "dec") ? 10 : 16; s = ""
+            do { d = n % k; s = substr("0123456789abcdef", d + 1, 1) s; n = (n - d) / k } while (n > 0)
+            if (w != "dec") while (length(s) < w) s = "0" s
+            print s
+        }'
+}
 LOGSTUB=$WORK/logcat-line
 stub logcat <<EOF
 [ -f "$LOGSTUB" ] && cat "$LOGSTUB"
@@ -1430,7 +1457,47 @@ printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-auto.txt"
     install_module
 )
 check "label: existing Play-Detach relabelled" grep -q "^-h u:object_r:media_rw_data_file:s0:c1,c2 $PD_STORAGE/Play-Detach\$" "$C/chcon.log"
-check "label: its backup files relabelled" grep -q "Play-Detach/play-detach-auto.txt\$" "$C/chcon.log"
+check "label: its backup files relabelled" grep -q "^-h u:object_r:media_rw_data_file:s0:c1,c2 play-detach-auto.txt\$" "$C/chcon.log"
+# Play-Detach replaced by a link while its backups are relabelled (after
+# the first one): the rest are relabelled in the folder checked, nothing
+# behind the link (the chcon stub logs each path with its folder resolved,
+# and swaps at its second call)
+fresh
+mkdir "$C/victimdir"
+printf 'x\n' >"$C/victimdir/play-detach-b.txt"
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-a.txt"
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-b.txt"
+mkdir -p "$WORK/racestub"
+printf '%s\n' '#!/bin/sh' 'for p; do :; done' \
+    'echo "$(cd -P "$(dirname "$p")" && pwd -P)/${p##*/}" >>"$PD_TEST_CHCON_LOG"' \
+    "[ \"\$(wc -l <\"\$PD_TEST_CHCON_LOG\")\" -eq \"\${PD_TEST_SWAP_AT:-2}\" ] || exit 0" \
+    "$(command -v mv) \"\$PD_STORAGE/Play-Detach\" \"\$PD_STORAGE/Play-Detach.real\" && $(command -v ln) -s \"\$PD_TEST_VICTIM\" \"\$PD_STORAGE/Play-Detach\"" \
+    >"$WORK/racestub/chcon"
+chmod 755 "$WORK/racestub/chcon"
+: >"$C/chcon.log"
+(
+    PATH="$WORK/racestub:$SEL:$PATH" PD_TEST_CTX=u:object_r:media_rw_data_file:s0:c1,c2 PD_TEST_CHCON_LOG=$C/chcon.log PD_TEST_VICTIM=$C/victimdir
+    export PATH PD_TEST_CTX PD_TEST_CHCON_LOG PD_TEST_VICTIM
+    install_module
+)
+check "label: Play-Detach swapped for a link during relabelling (swap done)" [ -L "$PD_STORAGE/Play-Detach" ]
+check "label: swapped Play-Detach: nothing behind the link relabelled" sh -c '! grep -q victimdir "$1"' sh "$C/chcon.log"
+check "label: swapped Play-Detach: its other backup relabelled in the folder checked" grep -q "/Play-Detach.real/play-detach-b.txt\$" "$C/chcon.log"
+# The same swap right after the folder's own relabel (first call), before
+# its backups are looked at: the name is no longer the folder checked, so
+# no backup is relabelled
+fresh
+mkdir "$C/victimdir"
+printf 'x\n' >"$C/victimdir/play-detach-b.txt"
+printf 'x\n' >"$PD_STORAGE/Play-Detach/play-detach-b.txt"
+: >"$C/chcon.log"
+(
+    PATH="$WORK/racestub:$SEL:$PATH" PD_TEST_CTX=u:object_r:media_rw_data_file:s0:c1,c2 PD_TEST_CHCON_LOG=$C/chcon.log PD_TEST_VICTIM=$C/victimdir PD_TEST_SWAP_AT=1
+    export PATH PD_TEST_CTX PD_TEST_CHCON_LOG PD_TEST_VICTIM PD_TEST_SWAP_AT
+    install_module
+)
+check "label: Play-Detach swapped before its backups are looked at (swap done)" [ -L "$PD_STORAGE/Play-Detach" ]
+check "label: swapped before its backups: only the folder itself relabelled" sh -c '[ "$(cat "$1")" = "$2" ]' sh "$C/chcon.log" "$(cd -P "$PD_STORAGE" && pwd -P)/Play-Detach"
 fresh
 install_module x86_64
 check "install: abort on non-arm64" grep -q '^ABORT: ! Only arm64' "$C/install.log"
@@ -1487,6 +1554,584 @@ if have c++; then
 else
     skipped "native status file (no c++)"
 fi
+
+# ---------------------------------------------------------------------------
+# Hook undone after the self-check stored ok for this Play Store start
+# (fake_proc, fp_sum, LOGSTUB and the logcat stub are defined above)
+# ---------------------------------------------------------------------------
+
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+rm -rf "$C/proc"
+fake_proc "$C/proc" hooked 7fd0600000
+PD_PROC=$C/proc pd status
+check "late undo: first read with the hook in place = ok" out_has "hook=ok"
+rm -f "$LOGSTUB"
+PD_PROC=$C/proc pd status
+check "late undo: next read, hook still in place = ok (log not read again)" out_has "hook=ok"
+rm -rf "$C/proc"
+fake_proc "$C/proc" reverted 7fd0600000
+PD_PROC=$C/proc pd status
+check "late undo: hook undone later in the same start = reverted" out_has "hook=reverted"
+check "late undo: reverted stored for this start" grep -q "^hook=reverted api=36 at=$now\$" "$PD_DATA_DIR/hook"
+PD_PROC=$C/proc pd check
+PD_PROC=$C/proc pd check
+check "late undo: one Zygisk notification" [ "$(grep -c 'your Zygisk undid its hook' "$WORK/calls.log")" = 1 ]
+rm -rf "$C/proc"
+mkdir -p "$C/proc"
+PD_PROC=$C/proc pd status
+check "late undo: Play Store closed, stays reverted" out_has "hook=reverted"
+
+# A Play Store process that ends while its memory is read: the first
+# libbinder mapping gives bytes, the page with the hook pointer does not.
+# That is a doubt, never "reverted": on the first read of a start and on a
+# read with ok stored.
+for base in 0 7fd0600000; do
+    fresh
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+    rm -rf "$C/proc"
+    fake_proc "$C/proc" hooked "$base"
+    : >"$C/proc/1234/mem"
+    dd if=/dev/zero of="$C/proc/1234/mem" bs=1 count=1 seek="$(fp_sum 0x11fff dec)" conv=notrunc 2>/dev/null
+    PD_PROC=$C/proc pd status
+    check "ended mid-read: first read of the start = ok (base $base)" out_has "hook=ok"
+    rm -f "$LOGSTUB"
+    PD_PROC=$C/proc pd status
+    check "ended mid-read: read with ok stored = ok (base $base)" out_has "hook=ok"
+done
+
+# ---------------------------------------------------------------------------
+# Lines and processes of other apps. Any app can log with the PlayDetach tag
+# and give a process the Play Store's name; the self-check uses only lines
+# of root (the module logs as root) or of the Play Store's uid, and only
+# processes that run as the Play Store. The uid comes from scan (dumpsys).
+# ---------------------------------------------------------------------------
+
+# logcat: with "-v uid" the lines of $LOGSTUB_UID ("<time> <uid> <pid> <tid>
+# <level> <tag>: <text>"), without it the same lines without the uid column;
+# else $LOGSTUB as before
+stub logcat <<EOF2
+if [ -f "\$LOGSTUB_UID" ]; then
+    case " \$* " in
+        *" uid "*) cat "\$LOGSTUB_UID" ;;
+        *) awk '{ \$2 = ""; sub(/  /, " "); print }' "\$LOGSTUB_UID" ;;
+    esac
+    exit 0
+fi
+[ -f "$LOGSTUB" ] && cat "$LOGSTUB"
+EOF2
+export LOGSTUB_UID="$WORK/logcat-uid"
+# dumpsys: the Play Store's uid line when PD_TEST_STORE_UID is set
+stub dumpsys <<'EOF2'
+echo "    versionCode=84021 minSdk=29 targetSdk=35"
+echo "    versionName=44.1.20-31"
+[ -z "$PD_TEST_STORE_UID" ] || echo "    userId=$PD_TEST_STORE_UID"
+EOF2
+own_case() { # own_case <store file uid or ""> <log lines...>: a start now, its log
+    fresh
+    mkdir -p "$C/noproc"
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "code=84021 name=44.1.20-31 changed=0${1:+ uid=$1}" >"$PD_DATA_DIR/store"
+    shift
+    : >"$LOGSTUB_UID"
+    for l; do echo "$now.$l" >>"$LOGSTUB_UID"; done
+    PD_PROC=$C/noproc pd status
+}
+own_case 10123 "100  root  1234  1234 E PlayDetach: libbinder.so is not mapped" \
+    "200 10999  6666  6666 I PlayDetach: active in Play Store, 1 package(s) detached, API 36"
+check "other app's log line: a later 'active' line of another app hides no failure" out_has "hook=binder"
+own_case 10123 "100  root  1234  1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" \
+    "200 1010999 6666  6666 E PlayDetach: PLT hook on IPCThreadState::transact failed"
+check "other app's log line: a later error line of another app makes no false failure" out_has "hook=ok"
+PD_PROC=$C/noproc pd check
+check "other app's log line: no 'does not work' notification" not grep -q 'does not work' "$WORK/calls.log"
+own_case 10123 "100  root  1234  1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" \
+    "200 1010123 6666  6666 E PlayDetach: PLT hook on IPCThreadState::transact failed"
+check "log line of the Play Store's uid (other user) counts" out_has "hook=plt"
+own_case "" "100  root  1234  1234 E PlayDetach: libbinder.so is not mapped" \
+    "200 10999  6666  6666 I PlayDetach: active in Play Store, 1 package(s) detached, API 36"
+check "log lines, Play Store uid not known yet: the last line decides, as before" out_has "hook=ok"
+rm -f "$LOGSTUB_UID"
+
+# A process of another app named com.android.vending, read before the real
+# Play Store (whose hook was undone), must not hide the undo
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+echo "code=84021 name=44.1.20-31 changed=0 uid=10123" >"$PD_DATA_DIR/store"
+echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+rm -rf "${C:?}/proc" "${C:?}/proc2"
+fake_proc "$C/proc" reverted
+printf 'Name:\tcom.android.vending\nUid:\t10123\t10123\t10123\t10123\n' >"$C/proc/1234/status"
+fake_proc "$C/proc2" hooked
+mv "$C/proc2/1234" "$C/proc/1111"
+printf 'Name:\tcom.android.vending\nUid:\t10999\t10999\t10999\t10999\n' >"$C/proc/1111/status"
+PD_PROC=$C/proc pd status
+check "other app's process with the Play Store's name: the undone hook is found" out_has "hook=reverted"
+rm -f "$LOGSTUB"
+rm -rf "${C:?}/proc2"
+
+# A process whose status cannot be read (gone, or not a file), Play Store
+# uid known: it is taken as the Play Store, as before, so its undone hook
+# is found
+for how in missing folder; do
+    fresh
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "code=84021 name=44.1.20-31 changed=0 uid=10123" >"$PD_DATA_DIR/store"
+    echo "$now.100 1234 1234 I PlayDetach: active in Play Store, 1 package(s) detached, API 36" >"$LOGSTUB"
+    rm -rf "${C:?}/proc"
+    fake_proc "$C/proc" reverted
+    [ "$how" = folder ] && mkdir "$C/proc/1234/status"
+    PD_PROC=$C/proc pd status
+    check "process status $how, Play Store uid known: the undone hook is found" out_has "hook=reverted"
+    rm -f "$LOGSTUB"
+done
+
+# pidof names a process of another app: it is not the running Play Store
+# (here the test's shell plays it, with its real uid from /proc)
+stub pidof <<'EOF2'
+[ -n "$PD_TEST_PIDOF" ] && { echo "$PD_TEST_PIDOF"; exit 0; }
+exit 1
+EOF2
+my_uid=$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' /proc/$$/status)
+fresh
+pd add com.example.app
+touch -t 200001010000 "$PD_DATA_DIR/detach.list"
+echo "loaded=946000000 packages=1" >"$PD_DATA_DIR/status"
+echo "hook=unknown api=0 at=946000000" >"$PD_DATA_DIR/hook"
+echo "code=84021 name=44.1.20-31 changed=0 uid=$((my_uid % 100000 + 1))" >"$PD_DATA_DIR/store"
+PD_TEST_PIDOF=$$ pd status
+check "pidof names another app's process: not taken for the Play Store" grep -qx not_loaded=0 "$C/out"
+echo "code=84021 name=44.1.20-31 changed=0 uid=$my_uid" >"$PD_DATA_DIR/store"
+PD_TEST_PIDOF=$$ pd status
+check "pidof names a process of the Play Store's uid: running without the module" grep -qx not_loaded=1 "$C/out"
+
+# scan saves the Play Store's uid, also into a store file of an older
+# version that has none (same version: nothing else changes)
+fresh
+echo "code=84021 name=44.1.20-31 changed=0" >"$PD_DATA_DIR/store"
+PD_TEST_STORE_UID=10123 pd scan
+check "scan: the Play Store's uid saved into an older store file" grep -qx "code=84021 name=44.1.20-31 changed=0 uid=10123" "$PD_DATA_DIR/store"
+pd status
+check "status: the Play Store's uid" grep -qx store_uid=10123 "$C/out"
+
+# ---------------------------------------------------------------------------
+# autodetach on: only apps installed from then on are detached automatically.
+# The apps installed now are remembered under the scan lock before the flag
+# is set (a scan running meanwhile would take them for new ones); when they
+# cannot be remembered, nothing is turned on.
+# ---------------------------------------------------------------------------
+
+ad_apps() { # ad_apps <package...>: the user apps pm lists, sideloaded
+    for p; do echo "package:$p  installer=com.google.android.packageinstaller"; done >"$PD_TEST_PM"
+}
+fresh
+ad_apps com.example.old
+pd scan
+ad_apps com.example.old com.example.new
+mkdir "$PD_DATA_DIR/scan.lock"
+PATH="$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autodetach on >"$C/ad.out" 2>&1 &
+adpid=$!
+sleep 1
+check "autodetach on while a scan runs: not on before the scan ends" [ ! -e "$PD_DATA_DIR/auto-detach" ]
+rmdir "$PD_DATA_DIR/scan.lock"
+wait "$adpid"
+check "autodetach on while a scan runs: on once the scan ended" \
+    sh -c '[ "$1" = 0 ] && grep -qx "Auto-detach: on" "$2" && [ -e "$3" ]' sh $? "$C/ad.out" "$PD_DATA_DIR/auto-detach"
+pd scan
+check "autodetach on while a scan runs: an app installed before is not detached" list_is ""
+check "autodetach on while a scan runs: no scan lock left" [ ! -e "$PD_DATA_DIR/scan.lock" ]
+
+fresh
+ad_apps com.example.old
+pd scan
+ad_apps com.example.old com.example.new
+(PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd autodetach on)
+check "autodetach on, installed apps unreadable: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+pd scan
+check "autodetach on, installed apps unreadable: an app installed before is not detached" list_is ""
+pd autodetach on
+ad_apps com.example.old com.example.new com.example.newer
+(PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd autodetach on)
+check "autodetach on again, installed apps unreadable: exit 1, stays on" sh -c '[ "$1" = 1 ] && [ -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+# pm lists no user app (the package manager is not ready): no snapshot
+fresh
+"$REAL_RM" -f "$PD_TEST_PM"
+pd autodetach on
+check "autodetach on, no installed app listed: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+# the remembered apps cannot be renamed into place: no snapshot either, and
+# the old one is kept
+failing fail-mv mv
+fresh
+ad_apps com.example.old
+pd scan
+ad_apps com.example.old com.example.new
+# (ahead of $STUBS, whose mv would come first through pd)
+PATH="$STUBS/fail-mv:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autodetach on >"$C/out" 2>"$C/err"
+check "autodetach on, remembered apps not saved: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+check "autodetach on, remembered apps not saved: old ones kept, no temporary file" \
+    sh -c '[ "$(cat "$1/seen.list")" = com.example.old ] && [ -z "$(ls "$1" | grep "\.tmp\.")" ]' sh "$PD_DATA_DIR"
+
+# A scan that does not end: autodetach on gives up, turns nothing on and
+# leaves the scan's lock alone
+fresh
+ad_apps com.example.old
+mkdir "$PD_DATA_DIR/scan.lock"
+pd autodetach on
+check "autodetach on, scan lock held: exit 1, not on" sh -c '[ "$1" = 1 ] && [ ! -e "$2" ]' sh $? "$PD_DATA_DIR/auto-detach"
+check "autodetach on, scan lock held: the error says why" err_has "a scan is running, try again"
+check "autodetach on, scan lock held: the lock left alone" [ -d "$PD_DATA_DIR/scan.lock" ]
+rmdir "$PD_DATA_DIR/scan.lock"
+
+# play-detach scan: a scan that stopped (the installed apps or seen.list
+# cannot be read; the watcher tries again) exits 1 and never says done; a
+# normal scan still says done
+fresh
+ad_apps com.example.old
+pd autodetach on
+PATH="$STUBS/fail-grepq:$PATH" pd scan
+check "scan, seen.list unreadable: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+(PD_TEST_PM_FAIL=1; export PD_TEST_PM_FAIL; pd scan)
+check "scan, installed apps unreadable: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+pd scan
+check "scan after the stopped ones: exit 0, done" sh -c '[ "$1" = 0 ] && grep -q "Scan done" "$2"' sh $? "$C/out"
+"$REAL_RM" -f "$PD_TEST_PM"
+pd scan
+check "scan, no installed app listed: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+
+# ---------------------------------------------------------------------------
+# A scan that cannot change the list (full, or busy for the whole wait)
+# does not remember the new apps: they stay new, and a later scan detaches
+# them once it can
+# ---------------------------------------------------------------------------
+
+fresh
+ad_apps com.example.old
+pd autodetach on
+i=0
+while [ $i -lt 2048 ]; do echo "com.example.f$i"; i=$((i + 1)); done >"$PD_DATA_DIR/detach.list"
+ad_apps com.example.old com.example.new
+pd scan
+check "scan, list full: exit 1, not done" sh -c '[ "$1" = 1 ] && ! grep -q "Scan done" "$2"' sh $? "$C/out"
+check "scan, list full: the new app not remembered, no temporary file" \
+    sh -c '[ "$(cat "$1/seen.list")" = com.example.old ] && [ -z "$(ls "$1" | grep "\.tmp\.")" ]' sh "$PD_DATA_DIR"
+grep -vx com.example.f0 "$PD_DATA_DIR/detach.list" >"$C/list"
+cat "$C/list" >"$PD_DATA_DIR/detach.list"
+pd scan
+check "scan, list full: detached once there is room" sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh $? "$PD_DATA_DIR/detach.list"
+# the list lock stays busy (its 10 s wait)
+fresh
+ad_apps com.example.old
+pd autodetach on
+ad_apps com.example.old com.example.new
+mkdir "$PD_DATA_DIR/list.lock"
+pd scan
+check "scan, list busy: exit 1, the new app not remembered, no temporary file" \
+    sh -c '[ "$1" = 1 ] && [ "$(cat "$2/seen.list")" = com.example.old ] && [ -z "$(ls "$2" | grep "\.tmp\.")" ]' sh $? "$PD_DATA_DIR"
+check "scan, list busy: the lock left alone" [ -d "$PD_DATA_DIR/list.lock" ]
+rmdir "$PD_DATA_DIR/list.lock"
+pd scan
+check "scan, list busy: detached once the list is free" sh -c '[ "$1" = 0 ] && grep -qx com.example.new "$2"' sh $? "$PD_DATA_DIR/detach.list"
+
+# ---------------------------------------------------------------------------
+# src/zygisk/main.cpp detach core: the list parser (parseList, isDetached,
+# countEntries) and the binder check (ParcelReader, maybeDetach), copied out
+# of the real main.cpp with the constants and globals they use and built
+# with the host C++ compiler (tests/native_detach.cpp); the module build is
+# untouched
+# ---------------------------------------------------------------------------
+
+if have c++; then
+    ND=$WORK/native-detach
+    mkdir -p "$ND"
+    awk '/^constexpr /; /^struct Pkg \{/, /^};/; /^char\* g_listBuf/, /^size_t g_pkgCount/
+        /^bool isPkgChar\(/, /^}/; /^void parseList\(/, /^}/; /^bool isDetached\(/, /^}/
+        /^size_t countEntries\(/, /^}/; /^struct RawParcel \{/, /^};/; /^class ParcelReader \{/, /^};/
+        /^using TransactFn/, /^bool g_checkSyst/; /^void maybeDetach\(/, /^}/' \
+        "$ROOT/src/zygisk/main.cpp" >"$ND/detach_functions.inc"
+    if [ "$(grep -c -e '^void parseList(' -e '^bool isDetached(' -e '^size_t countEntries(' \
+        -e '^class ParcelReader {' -e '^void maybeDetach(' "$ND/detach_functions.inc")" = 5 ] &&
+        c++ -std=c++20 -Wall -Wextra -Wno-unused -I "$ND" -o "$ND/native_detach" "$ROOT/tests/native_detach.cpp" >"$ND/build.log" 2>&1; then
+        "$ND/native_detach" >"$ND/out" 2>&1
+        nrc=$?
+        while read -r r n; do
+            case "$r" in
+                ok) ok "native detach: $n" ;;
+                FAIL) no "native detach: $n" ;;
+            esac
+        done <"$ND/out"
+        grep -q '^ok parcel API 30+: a detached app is blanked$' "$ND/out" || no "native detach: test ran"
+        [ "$nrc" = 0 ] || grep -q '^FAIL' "$ND/out" || no "native detach: test ended with $nrc"
+    else
+        sed 's/^/    /' "$ND/build.log" 2>/dev/null
+        no "native detach: the detach functions copied out of main.cpp and built"
+    fi
+else
+    skipped "native detach (no c++)"
+fi
+
+# The companion (root) sends the list and writes the status only for the
+# Play Store's own uid: any app can name a process com.android.vending.
+# companionHandler and its helpers are copied out of the real main.cpp and
+# built with the host C++ compiler (tests/native_companion.cpp)
+if have c++; then
+    NC=$WORK/native-companion
+    mkdir -p "$NC/run"
+    awk '/^bool readAll\(/, /^}/; /^bool writeAll\(/, /^}/; /^size_t countEntries\(/, /^}/
+        /^void writeStatus\(/, /^}/; /^bool storeUid\(/, /^}/; /^void companionHandler\(/, /^}/' \
+        "$ROOT/src/zygisk/main.cpp" >"$NC/companion_functions.inc"
+    if [ "$(grep -c -e '^bool readAll(' -e '^bool writeAll(' -e '^size_t countEntries(' \
+        -e '^void writeStatus(' -e '^void companionHandler(' "$NC/companion_functions.inc")" = 5 ] &&
+        c++ -std=c++20 -Wall -Wextra -Wno-unused -I "$NC" -o "$NC/native_companion" "$ROOT/tests/native_companion.cpp" >"$NC/build.log" 2>&1; then
+        "$NC/native_companion" "$NC/run" >"$NC/out" 2>&1
+        nrc=$?
+        while read -r r n; do
+            case "$r" in
+                ok) ok "native companion: $n" ;;
+                FAIL) no "native companion: $n" ;;
+            esac
+        done <"$NC/out"
+        grep -q '^ok the Play Store.s process gets the list$' "$NC/out" || no "native companion: test ran"
+        [ "$nrc" = 0 ] || grep -q '^FAIL' "$NC/out" || no "native companion: test ended with $nrc"
+    else
+        sed 's/^/    /' "$NC/build.log" 2>/dev/null
+        no "native companion: the companion functions copied out of main.cpp and built"
+    fi
+else
+    skipped "native companion (no c++)"
+fi
+
+# ---------------------------------------------------------------------------
+# Self-check and status: the step read from the module's log line, "unknown"
+# once no line came for a minute, each status line, and the notification for
+# a failed step (once per step, again after the module worked)
+# ---------------------------------------------------------------------------
+
+# pidof that prints $PD_TEST_PIDOF when set (a running Play Store)
+stub pidof <<'EOF2'
+[ -n "$PD_TEST_PIDOF" ] && { echo "$PD_TEST_PIDOF"; exit 0; }
+exit 1
+EOF2
+for c in "api:E PlayDetach: unsupported Android API level 28" \
+    "field:E PlayDetach: field TRANSACTION_getApplicationEnabledSetting not found" \
+    "binder:E PlayDetach: libbinder.so is not mapped" \
+    "plt:E PlayDetach: PLT hook on IPCThreadState::transact failed" \
+    "list:E PlayDetach: could not read the detach list from the companion"; do
+    fresh
+    pd add com.example.app
+    now=$(date +%s)
+    echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+    echo "$now.100 1234 1234 ${c#*:}" >"$LOGSTUB"
+    pd status
+    check "status: log line '${c#*: }' = step ${c%%:*}" sh -c 'grep -qx "hook=$2" "$1" && grep -qx "Problem: the module could not start in the Play Store (step: $2)." "$1"' sh "$C/out" "${c%%:*}"
+done
+rm -f "$LOGSTUB"
+# No module line: nothing is stored during the first minute after the
+# start, then "unknown", so the log is not read again
+fresh
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+pd status
+check "status: no log line yet, nothing stored" sh -c 'grep -qx hook=unknown "$1" && [ ! -e "$2" ]' sh "$C/out" "$PD_DATA_DIR/hook"
+echo "loaded=$((now - 100)) packages=1" >"$PD_DATA_DIR/status"
+pd status
+check "status: no log line after a minute, unknown stored" grep -qx "hook=unknown api=0 at=$((now - 100))" "$PD_DATA_DIR/hook"
+
+# The status lines (the self-check result of the start is stored, no Play
+# Store process in the fake /proc)
+status_line() { # status_line <expected line>: pd status prints it
+    PD_PROC=$C/noproc pd status && grep -qxF -- "$1" "$C/out"
+}
+fresh
+mkdir -p "$C/noproc"
+pd add com.example.app
+pd status
+check "status: no Play Store start yet" status_line "The Play Store has not loaded the list yet."
+lt=$(stat -c %Y "$PD_DATA_DIR/detach.list")
+echo "loaded=$lt packages=1" >"$PD_DATA_DIR/status"
+echo "hook=ok api=36 at=$lt" >"$PD_DATA_DIR/hook"
+check "status: started after the list was saved = active" status_line "Active: the Play Store uses the current list."
+echo "loaded=$((lt - 100)) packages=1" >"$PD_DATA_DIR/status"
+echo "hook=ok api=36 at=$((lt - 100))" >"$PD_DATA_DIR/hook"
+check "status: list saved after the start = applies at the next start" status_line "The list changed, it applies when the Play Store opens."
+echo "code=84021 name=44.1 changed=$((lt - 50))" >"$PD_DATA_DIR/store"
+check "status: Play Store updated after the start" status_line "The Play Store was updated, the module is checked when it opens."
+check "status: Play Store version and update time" sh -c 'grep -qx store_version=44.1 "$1" && grep -qx "store_changed=$2" "$1"' sh "$C/out" "$((lt - 50))"
+# A Play Store that runs (here: this test's shell) and started after the
+# list was saved, with no module report from that start: not loaded
+fresh
+pd add com.example.app
+touch -t 200001010000 "$PD_DATA_DIR/detach.list"
+echo "loaded=946000000 packages=1" >"$PD_DATA_DIR/status"
+echo "hook=unknown api=0 at=946000000" >"$PD_DATA_DIR/hook"
+PD_TEST_PIDOF=$$ pd status
+check "status: Play Store running without the module = not loaded" sh -c 'grep -qx not_loaded=1 "$1" && grep -qxF "Problem: the module did not load in the running Play Store. Is Zygisk active?" "$1"' sh "$C/out"
+pd status
+check "status: no Play Store running = not_loaded 0" grep -qx not_loaded=0 "$C/out"
+
+# The notification for a failed step: once per step, and again after the
+# module worked in between
+fresh
+mkdir -p "$C/noproc"
+pd add com.example.app
+now=$(date +%s)
+echo "loaded=$now packages=1" >"$PD_DATA_DIR/status"
+step_notes() { grep -c "^su 2000 -c cmd notification post.*(step: $1)" "$WORK/calls.log"; }
+echo "hook=field api=0 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: a failed step is notified" [ "$(step_notes field)" = 1 ]
+PD_PROC=$C/noproc pd check
+check "check: the same step is not notified again" [ "$(step_notes field)" = 1 ]
+echo "hook=plt api=0 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: another step is notified" [ "$(step_notes plt)" = 1 ]
+echo "hook=ok api=36 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: working again clears the note" [ ! -e "$PD_DATA_DIR/notified" ]
+echo "hook=plt api=0 at=$now" >"$PD_DATA_DIR/hook"
+PD_PROC=$C/noproc pd check
+check "check: the step after the module worked is notified again" [ "$(step_notes plt)" = 2 ]
+
+# ---------------------------------------------------------------------------
+# post-fs-data.sh: on Magisk the Play Store leaves the DenyList (Zygisk does
+# not load modules into apps on it); KernelSU and APatch have none
+# ---------------------------------------------------------------------------
+
+for mgr in magisk KSU APATCH; do
+    fresh
+    case "$mgr" in
+        magisk) (unset KSU APATCH; PATH="$STUBS:$PATH" "$SH" "$ROOT/module/post-fs-data.sh") ;;
+        KSU) PATH="$STUBS:$PATH" KSU=true "$SH" "$ROOT/module/post-fs-data.sh" ;;
+        APATCH) PATH="$STUBS:$PATH" APATCH=true "$SH" "$ROOT/module/post-fs-data.sh" ;;
+    esac
+    if [ "$mgr" = magisk ]; then
+        check "post-fs-data: Magisk, Play Store removed from the DenyList" grep -qx 'magisk --denylist rm com.android.vending' "$WORK/calls.log"
+    else
+        check "post-fs-data: $mgr, Magisk not called" not grep -q '^magisk' "$WORK/calls.log"
+    fi
+done
+
+# ---------------------------------------------------------------------------
+# autobackup: show, off (no automatic backup after a change), on (back on
+# and saved right away), a wrong argument
+# ---------------------------------------------------------------------------
+
+fresh
+AB=$PD_STORAGE/Play-Detach/play-detach-auto.txt
+pd autobackup
+check "autobackup: on by default, names the file" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Automatic backup: on, $3" ]' sh $? "$C/out" "$AB"
+pd autobackup off
+check "autobackup off: exit 0, says off" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Automatic backup: off" ]' sh $? "$C/out"
+pd add com.example.app
+check "autobackup off: a change saves no automatic backup" [ ! -e "$AB" ]
+pd autobackup
+check "autobackup: off is remembered" grep -qx "Automatic backup: off" "$C/out"
+pd autobackup on
+check "autobackup on: exit 0, says on" sh -c '[ "$1" = 0 ] && grep -qx "Automatic backup: on, $3" "$2"' sh $? "$C/out" "$AB"
+check "autobackup on: the list is saved right away" grep -qx com.example.app "$AB"
+pd autobackup maybe
+check "autobackup: a wrong argument is refused" sh -c '[ "$1" = 1 ] && grep -qF "use: autobackup [on|off]" "$2"' sh $? "$C/err"
+# the setting cannot be changed: exit 1 with the setting named, and it
+# stays as it was (the WebUI puts its switch back on exit 1)
+failing fail-rm rm
+failing fail-touch touch
+pd autobackup off
+PATH="$STUBS/fail-rm:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autobackup on >"$C/out" 2>"$C/err"
+check "autobackup on, flag not removed: exit 1, stays off" \
+    sh -c '[ "$1" = 1 ] && grep -qF "autobackup on: cannot remove" "$2" && [ -e "$3" ]' sh $? "$C/err" "$PD_DATA_DIR/no-auto-backup"
+pd autobackup on
+PATH="$STUBS/fail-touch:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autobackup off >"$C/out" 2>"$C/err"
+check "autobackup off, flag not written: exit 1, stays on" \
+    sh -c '[ "$1" = 1 ] && grep -qF "autobackup off: cannot write" "$2" && [ ! -e "$3" ]' sh $? "$C/err" "$PD_DATA_DIR/no-auto-backup"
+: >"$PD_DATA_DIR/auto-detach"
+PATH="$STUBS/fail-rm:$STUBS:$PATH" PD_BB=1 "$SH" "$ROOT/module/play-detach" autodetach off >"$C/out" 2>"$C/err"
+check "autodetach off, flag not removed: exit 1, stays on" \
+    sh -c '[ "$1" = 1 ] && grep -qF "autodetach off: cannot remove" "$2" && [ -e "$3" ]' sh $? "$C/err" "$PD_DATA_DIR/auto-detach"
+"$REAL_RM" -f "$PD_DATA_DIR/auto-detach"
+
+# ---------------------------------------------------------------------------
+# Installer language: the one chosen in the WebUI (lang file), else the
+# phone's (system_locales, then persist.sys.locale); its messages and the
+# module description in the root manager follow it, and the description is
+# the one the WebUI writes (module_description in i18n.js)
+# ---------------------------------------------------------------------------
+
+# settings and getprop that answer a locale when asked to
+stub settings <<'EOF2'
+[ "$*" = "get system system_locales" ] && [ -n "$PD_TEST_LOCALES" ] && echo "$PD_TEST_LOCALES"
+exit 0
+EOF2
+stub getprop <<'EOF2'
+case "$1" in
+    sys.boot_completed) echo 1 ;;
+    persist.sys.locale) [ -z "$PD_TEST_PROP_LOCALE" ] || echo "$PD_TEST_PROP_LOCALE" ;;
+esac
+exit 0
+EOF2
+# lang_case <lang file or -> <system_locales> <persist.sys.locale> <expected en|ru|zh>
+lang_case() {
+    fresh
+    [ "$1" = - ] || echo "$1" >"$PD_DATA_DIR/lang"
+    (
+        PD_TEST_LOCALES=${2#-} PD_TEST_PROP_LOCALE=${3#-}
+        export PD_TEST_LOCALES PD_TEST_PROP_LOCALE
+        install_module
+    )
+    case "$4" in
+        en) line="Stops Play Store updates for the apps you choose" ;;
+        ru) line="Не даёт Play Маркету обновлять выбранные приложения" ;;
+        zh) line="阻止 Play 商店更新你选择的应用" ;;
+    esac
+    desc=$(sed -n 's/^description=//p' "$C/mp/module.prop")
+    if [ "$4" = en ]; then want=$(sed -n 's/^description=//p' "$ROOT/module/module.prop"); else
+        want=$(awk -v l="$4" '$0 ~ "^  const " l " = \\{" { in_l = 1 } in_l && /^    module_description: "/ { sub(/^    module_description: "/, ""); sub(/",$/, ""); print; exit }' "$ROOT/module/webroot/i18n.js")
+    fi
+    check "install language ($1, $2, $3): messages in $4" grep -qxF "  $line" "$C/install.log"
+    check "install language ($1, $2, $3): description in $4" sh -c '[ -n "$1" ] && [ "$1" = "$2" ]' sh "$desc" "$want"
+}
+lang_case ru en-US - ru
+lang_case zh - - zh
+lang_case en zh-CN - en
+lang_case - zh-CN,en-US - zh
+lang_case - null ru-RU ru
+lang_case xx en-US - en
+
+# ---------------------------------------------------------------------------
+# Messages of add, remove and import say what happened: an app already
+# detached, one that was not on the list, import without a file (the exit
+# status and the list change stay as before)
+# ---------------------------------------------------------------------------
+
+fresh
+pd add com.example.a
+pd add com.example.a com.example.b
+check "add: already detached is said, the new one detached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Already detached: com.example.a
+Detached: com.example.b" ]' sh $? "$C/out"
+check "add: list after an already detached app" list_is "com.example.a
+com.example.b"
+pd remove com.example.b com.example.x
+check "remove: not on the list is said, the listed one re-attached" \
+    sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Re-attached: com.example.b
+Not on the list: com.example.x" ]' sh $? "$C/out"
+check "remove: list after an app not on the list" list_is com.example.a
+pd clear
+pd remove com.example.a
+check "remove from an empty list: not on the list" sh -c '[ "$1" = 0 ] && [ "$(cat "$2")" = "Not on the list: com.example.a" ]' sh $? "$C/out"
+pd import
+check "import without a file: usage, exit 1" sh -c '[ "$1" = 1 ] && grep -qxF "Error: use: import <file>" "$2"' sh $? "$C/err"
 
 echo "passed $pass, failed $fail, skipped $skip"
 [ "$fail" = 0 ]

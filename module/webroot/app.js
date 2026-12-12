@@ -116,7 +116,7 @@ const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
 // State
 // ---------------------------------------------------------------------------
 
-/** @type {Map<string, {pkg: string, label: string, system: boolean, installed: boolean, detached: boolean, sideloaded: boolean, installer?: string}>} */
+/** @type {Map<string, {pkg: string, label: string, system: boolean, installed: boolean, detached: boolean, sideloaded: boolean, installer?: string, version?: string}>} */
 const apps = new Map();
 let tab = "user";
 let query = "";
@@ -142,6 +142,7 @@ async function loadPackages() {
         const app = apps.get(info.packageName);
         if (!app) continue;
         if (info.appLabel) app.label = info.appLabel;
+        if (info.versionName) app.version = info.versionName;
         if (typeof info.isSystem === "boolean") app.system = info.isSystem;
       }
       await nextFrame();
@@ -188,14 +189,16 @@ async function loadInstallers(pending) {
     for (const info of getPackagesInfo(added)) {
       const app = apps.get(info.packageName);
       if (app && info.appLabel) app.label = info.appLabel;
+      if (app && info.versionName) app.version = info.versionName;
     }
   }
   return true;
 }
 
-async function loadDetached() {
+async function loadDetached(reset) {
   const res = await exec(`${CLI} list`);
   if (res.errno !== 0) throw new Error(res.stderr.trim() || "could not read the detach list");
+  if (reset) reset();
   for (const pkg of lines(res.stdout)) {
     if (!PKG_RE.test(pkg)) continue;
     const app = apps.get(pkg);
@@ -594,6 +597,13 @@ function openAppSheet(app) {
   const known = app.installed && app.installer !== undefined;
   $("app-src").hidden = !known;
   if (known) $("app-src").textContent = t("installed_by", installerName(app.installer));
+  // read again: the app can be updated while the list is open
+  if (hasPkgApi && app.installed) {
+    const info = getPackagesInfo([app.pkg])[0];
+    if (info && info.packageName === app.pkg && info.versionName) app.version = info.versionName;
+  }
+  $("app-ver").hidden = !(app.installed && app.version);
+  if (app.installed && app.version) $("app-ver").textContent = t("app_version", app.version);
   const h = app.detached ? lastChange(app.pkg) : null;
   $("app-hist").hidden = !(h && h.what === "detach");
   if (h && h.what === "detach") $("app-hist").textContent = t("app_hist", t("hist_detach"), when(h.time), srcText(h.src));
@@ -845,15 +855,17 @@ async function restore(file) {
     if (!a.installed) apps.delete(pkg);
     else a.detached = false;
   }
+  let read = true;
   try {
     await loadDetached();
   } catch (e) {
+    read = false;
     toast(String(e.message || e), true);
   }
   render();
   refreshStatus();
   const n = updateCounts();
-  toast(t("t_restored", n));
+  if (read) toast(t("t_restored", n));
 }
 
 // ---------------------------------------------------------------------------
@@ -931,6 +943,8 @@ const FAIL_STEPS = ["field", "binder", "plt", "api", "list", "reverted"];
 let st = null;
 // Last module log line and the Play Store start it was read for
 let logCache = { loaded: -1, line: "" };
+// Last status that could be read: a failed read keeps its counters
+let lastStatus = null;
 
 // One status check: the status file written by the module, the self-check
 // result saved right after the Play Store started, the Play Store version
@@ -949,12 +963,21 @@ async function readState() {
   // only once per Play Store start (again during the first minute, as the
   // line can come a moment after the status file).
   let last = "";
-  if (!(kv.hook && kv.hook !== "unknown")) {
+  if (res.errno === 0 && !(kv.hook && kv.hook !== "unknown")) {
     const loadedAt = num("loaded");
     const fresh = loadedAt > 0 && Date.now() / 1000 - loadedAt < 60;
     if (logCache.loaded !== loadedAt || fresh) {
-      const log = await exec("logcat -d -s PlayDetach | tail -n 1");
-      logCache = { loaded: loadedAt, line: log.stdout.trim() };
+      // Any app can log with this tag. The module logs as root, so a line
+      // of another app (its uid in the column after the time) is skipped;
+      // a line without a uid, or an unknown Play Store uid: as before.
+      const app = num("store_uid") % 100000;
+      const own = (l) => {
+        const m = l.match(/^\S+\s+\S+\s+(\S+)\s+\d+\s+\d+\s+[VDIWEFA]\s/);
+        if (!m || !app || m[1] === "root" || m[1] === "0") return true;
+        return /^\d{1,9}$/.test(m[1]) && Number(m[1]) % 100000 === app;
+      };
+      const log = await exec("logcat -d -v uid -s PlayDetach | tail -n 50");
+      logCache = { loaded: loadedAt, line: lines(log.stdout).filter(own).pop() || "" };
     }
     last = logCache.line;
   }
@@ -975,10 +998,13 @@ async function readState() {
     zygisk: zm ? zm[1].trim() : "",
     historyChanged: num("history_changed"),
   };
+  // status could not be read: the counters of the last read, no self-check
+  if (!s.ok && lastStatus) Object.assign(s, lastStatus, { ok: false, hook: "unknown", detached: -1, logActive: false });
 
   // state: idle | ok | warn | error, phase: none | fail | log | store | ok | pending
   const count = updateCounts();
-  if (count === 0) Object.assign(s, { state: "idle", phase: "none" });
+  if (!s.ok) Object.assign(s, { state: "error", phase: "log", logError: res.stderr.trim() || "play-detach status gave no result" });
+  else if (count === 0) Object.assign(s, { state: "idle", phase: "none" });
   else if (FAIL_STEPS.includes(s.hook)) Object.assign(s, { state: "error", phase: "fail" });
   else if (s.notLoaded) Object.assign(s, { state: "error", phase: "notloaded" });
   else if (s.hook === "unknown" && s.logError) Object.assign(s, { state: "error", phase: "log" });
@@ -986,6 +1012,7 @@ async function readState() {
   else if (s.loaded > 0 && s.loaded >= s.listChanged) Object.assign(s, { state: "ok", phase: "ok" });
   else if (!s.loaded && s.logActive) Object.assign(s, { state: "ok", phase: "ok" });
   else Object.assign(s, { state: "warn", phase: "pending" });
+  if (s.ok) lastStatus = s;
   return s;
 }
 
@@ -1049,7 +1076,9 @@ function renderSettings() {
   if (st.storeVersion) add(t("chk_store", st.storeVersion));
   if (st.storeChanged > 0) add(t("chk_store_updated", when(st.storeChanged)));
   if (st.phase !== "none") {
-    add(st.loaded > 0 ? t("chk_last_start", when(st.loaded)) : t("chk_never"));
+    // a status that could not be read says nothing about the Play Store
+    if (st.loaded > 0) add(t("chk_last_start", when(st.loaded)));
+    else if (st.ok) add(t("chk_never"));
     if (FAIL_STEPS.includes(st.hook)) add(t("chk_hook_fail", t("why_" + st.hook)), true);
     else if (st.hook === "ok") add(t("chk_hook_ok", st.api));
     else if (st.loaded > 0 || st.logError) add(t("chk_hook_unknown"));
@@ -1156,6 +1185,7 @@ const srcText = (src) => t(SRC_KEYS[src] || "src_user");
 
 async function loadHistory() {
   const r = await exec(`${CLI} history 200`);
+  if (r.errno !== 0) return; // keep what is shown
   const out = [];
   for (const l of lines(r.stdout)) {
     const m = l.match(/^(\d+) (detach|reattach) (\w+) ([A-Za-z0-9_.]+)$/);
@@ -1535,12 +1565,14 @@ let polling = false;
 let appsStamp = -1; // apps_changed from status when the app list was last read
 
 async function reloadList() {
-  for (const [pkg, a] of apps) {
-    if (!a.installed) apps.delete(pkg);
-    else a.detached = false;
-  }
+  // the marks are cleared only once the list was read
   try {
-    await loadDetached();
+    await loadDetached(() => {
+      for (const [pkg, a] of apps) {
+        if (!a.installed) apps.delete(pkg);
+        else a.detached = false;
+      }
+    });
   } catch {}
   render();
   await loadAutoLog();
